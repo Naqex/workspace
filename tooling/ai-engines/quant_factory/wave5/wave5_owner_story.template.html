@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+  <title>Bot thi quỹ v1.03 | Kết quả Đợt 5</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f7f8f3; --surface: #fff; --ink: #182822; --muted: #455b51;
+      --line: #cbd7cf; --accent: #176346; --soft: #e4efe5; --track: #d9e2db;
+      --pass: #32845d; --fail: #b74944; --wait: #b07b23;
+      --bad-soft: #f5e6e3; --bad-text: #92352e; --fair-soft: #f7edda; --fair-text: #735313;
+      --top-soft: #e4e9f6; --top-text: #3f5484;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #101b17; --surface: #16241e; --ink: #e9f2eb; --muted: #acbfb3;
+      --line: #3c5145; --accent: #a0dfb8; --soft: #21382d; --track: #263b31;
+      --pass: #69be93; --fail: #e5827b; --wait: #dbaf5e;
+      --bad-soft: #3b2221; --bad-text: #ffaca5; --fair-soft: #352b1a; --fair-text: #f6d28b;
+      --top-soft: #232c42; --top-text: #b5c8fb;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--paper); color: var(--ink);
+      font: 16px/1.58 "Segoe UI", system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+    }
+    .page { width: min(1060px, calc(100% - 64px)); margin-inline: auto; }
+    .masthead { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px; border-bottom: 1px solid var(--line); }
+    .masthead p { margin: 0; font-weight: 680; }
+    button, summary, input { font: inherit; }
+    .theme-toggle {
+      padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line);
+      background: var(--surface); color: var(--ink); cursor: pointer; white-space: nowrap;
+    }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    h1, h2 { letter-spacing: -.035em; line-height: 1.13; font-weight: 720; }
+    h1 { font-size: clamp(2.45rem, 6.1vw, 4.3rem); margin: 9px 0 18px; max-width: 23ch; }
+    h2 { font-size: clamp(1.85rem, 4vw, 2.8rem); margin: 0 0 16px; }
+    h3 { font-size: 1.1rem; line-height: 1.3; margin: 0 0 8px; }
+    p { margin: 0 0 14px; }
+    small, .caption { font-size: .9rem; color: var(--muted); }
+    .title-accent { color: var(--accent); }
+    .intro { padding: clamp(40px, 7vw, 82px) 0 45px; }
+    .intro-copy { max-width: 69ch; color: var(--muted); font-size: 1.08rem; }
+    .intro-copy strong { color: var(--ink); }
+    .scale { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; padding: 0; list-style: none; margin: 29px 0 0; }
+    .scale li {
+      min-height: 67px; padding: 11px 13px; border-top: 3px solid currentColor; border-radius: 3px;
+      font-weight: 650; line-height: 1.3;
+    }
+    .scale small { display: block; margin-top: 4px; color: inherit; font-weight: 500; }
+    .bad { color: var(--bad-text); background: var(--bad-soft); }
+    .fair { color: var(--fair-text); background: var(--fair-soft); }
+    .good { color: var(--accent); background: var(--soft); }
+    .top { color: var(--top-text); background: var(--top-soft); }
+    .scale .current { outline: 1px solid currentColor; outline-offset: -1px; }
+    .story-section { border-top: 1px solid var(--line); padding: clamp(37px, 6vw, 68px) 0; }
+    .lede { max-width: 72ch; color: var(--muted); margin-bottom: 26px; }
+    .phase-list { padding: 0; list-style: none; margin: 0; }
+    .phase { display: grid; grid-template-columns: minmax(190px, .8fr) minmax(0, 1.7fr); gap: 20px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+    .phase h3 { margin-bottom: 4px; }
+    .phase-track { display: flex; height: 13px; border-radius: 3px; overflow: hidden; background: var(--track); }
+    .phase-track span { flex: 0 0 var(--portion); }
+    .dot, .phase-track span { background: var(--group); }
+    .passed { --group: var(--pass); } .failed { --group: var(--fail); } .pending { --group: var(--wait); }
+    .phase-values { display: flex; flex-wrap: wrap; gap: 6px 22px; justify-content: space-between; font-size: .9rem; color: var(--muted); margin-top: 8px; }
+    .phase-values b { color: var(--ink); }
+    .dot { width: 8px; height: 8px; display: inline-block; border-radius: 50%; margin-right: 5px; }
+    .key-metrics { display: grid; grid-template-columns: 1fr 1.65fr 1.15fr; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; margin-top: 27px; }
+    .metric { background: var(--surface); padding: 19px; min-width: 0; }
+    .metric-title { color: var(--muted); font-size: .92rem; margin-bottom: 9px; }
+    .big-number { display: block; font-size: clamp(1.55rem, 3vw, 2.1rem); font-weight: 720; letter-spacing: -.04em; line-height: 1.1; color: var(--accent); }
+    .payout-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .payout-split small { display: block; margin-top: 5px; }
+    .method { margin-top: 14px; max-width: 90ch; }
+    .capital-control { background: var(--soft); border: 1px solid var(--line); padding: clamp(17px, 3vw, 30px); border-radius: 8px; }
+    .capital-control label { display: block; font-weight: 700; }
+    .capital-control output { display: block; color: var(--accent); font-size: clamp(1.24rem, 3.6vw, 2rem); font-weight: 720; margin: 4px 0 12px; overflow-wrap: anywhere; }
+    input[type="range"] { display: block; width: 100%; accent-color: var(--accent); margin: 5px 0; min-height: 30px; cursor: pointer; }
+    .range-ends { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; line-height: 1.4; }
+    .range-ends small:last-child { text-align: right; }
+    .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; margin: 27px 0; }
+    .compare article { padding-block: 15px; border-block: 1px solid var(--line); }
+    .compare dl { margin: 13px 0 0; }
+    .compare dl div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; padding: 7px 0; }
+    .compare dt { color: var(--muted); }
+    .compare dd { margin: 0; font-weight: 700; white-space: nowrap; }
+    .result-label { color: var(--muted); margin: 8px 0 4px; }
+    .money-result { font-size: clamp(1.12rem, 2.6vw, 1.5rem); color: var(--accent); word-break: normal; overflow-wrap: anywhere; }
+    .watchouts { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    .watchouts article { border-left: 3px solid var(--wait); padding: 0 0 0 13px; }
+    .watchouts p { margin-bottom: 0; }
+    .bottlenecks { margin: 24px 0 29px; padding-left: 1.5em; max-width: 84ch; }
+    .bottlenecks li { padding-left: 6px; margin-bottom: 14px; }
+    .bottlenecks li::marker { font-weight: 700; color: var(--accent); }
+    details { border-block: 1px solid var(--line); padding: 10px 0; }
+    summary { cursor: pointer; color: var(--accent); font-weight: 700; padding: 8px 0; }
+    .technical-content { margin-top: 13px; min-width: 0; overflow-wrap: anywhere; }
+    .table-scroller { width: 100%; overflow-x: auto; margin: 12px 0 25px; }
+    table { border-collapse: collapse; font-size: .9rem; width: 100%; min-width: 580px; }
+    th, td { padding: 9px 11px; border-bottom: 1px solid var(--line); text-align: left; }
+    th { background: var(--soft); }
+    td:first-child { font-weight: 600; }
+    .audit { font-size: .9rem; color: var(--muted); padding-bottom: 9px; }
+    @media (max-width: 700px) {
+      .page { width: calc(100% - 32px); }
+      .phase { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+      .key-metrics, .compare, .watchouts { grid-template-columns: minmax(0, 1fr); }
+      .scale li { padding-inline: 6px; min-height: 80px; font-size: .9rem; }
+      .key-metrics { margin-top: 20px; }
+      .compare { gap: 13px; }
+      .compare dl div { gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="page masthead">
+    <p>Kết quả nghiên cứu · Đợt 5</p>
+    <button class="theme-toggle" id="theme" type="button" aria-label="Chế độ tối" aria-pressed="false">Chế độ tối</button>
+  </header>
+  <main class="page">
+    <section class="intro" aria-labelledby="intro-title">
+      <p class="caption">Kết luận trong 10 giây</p>
+      <h1 id="intro-title">Bot v1.03 đang ở mức <span id="grade" class="title-accent"></span></h1>
+      <p class="intro-copy">Đây là kết quả mô phỏng từ dữ liệu đến hết <strong id="cutoff"></strong>. Trong đợt này, bot chưa giao dịch tiền thật, số tiền đã chi là <strong id="invested"></strong>.</p>
+      <ol class="scale" aria-label="Thang đánh giá bốn bậc">
+        <li class="bad" data-grade="BAD">Xấu</li>
+        <li class="fair" data-grade="ADEQUATE">Đủ dùng</li>
+        <li class="good" data-grade="GOOD">Tốt</li>
+        <li class="top" data-grade="TOP_1_PCT">Top 1% thực tế</li>
+      </ol>
+    </section>
+    <section class="story-section" aria-labelledby="journey-title">
+      <h2 id="journey-title">Hành trình của một vé thi quỹ</h2>
+      <p class="lede">Một vé là một lượt đăng ký thi cho tài khoản mô phỏng <strong id="account-capital"></strong>. Phải qua hai vòng mới được cấp tài khoản để tiếp tục giao dịch và có cơ hội rút tiền.</p>
+      <ol class="phase-list" id="phases"></ol>
+      <div class="key-metrics">
+        <article class="metric">
+          <p class="metric-title">Đậu cả hai vòng trong năm đầu</p>
+          <strong class="big-number" id="passed-year"></strong>
+        </article>
+        <article class="metric">
+          <p class="metric-title">Thời gian đến lần rút đầu, lấy mốc giữa</p>
+          <div class="payout-split">
+            <div><strong class="big-number" id="paid-first"></strong><small>Chỉ nhóm vé đã đậu và rút được tiền</small></div>
+            <div><strong class="big-number" id="paid-all"></strong><small>Tính cả vé rớt hoặc chưa rút được</small></div>
+          </div>
+        </article>
+        <article class="metric">
+          <p class="metric-title">Khả năng hòa hoặc lỗ sau hai năm</p>
+          <strong class="big-number" id="loss-single"></strong>
+          <small>Sau phí, quy tiền nhận về giá trị hôm nay.</small>
+        </article>
+      </div>
+      <p class="caption method" id="single-method"></p>
+    </section>
+    <section class="story-section" aria-labelledby="capital-title">
+      <h2 id="capital-title">Thử kéo số vốn của bạn</h2>
+      <p class="lede">Giữ cách đặt rủi ro cân bằng. So sánh một vé cố định với đội quỹ dùng chung một khoản vốn để mua vé và bố trí tài khoản theo từng mức vốn.</p>
+      <div class="capital-control">
+        <label for="capital-slider">Vốn dành cho đội quỹ</label>
+        <output id="selected-capital" for="capital-slider" aria-live="polite"></output>
+        <input id="capital-slider" type="range" min="0" max="8" step="1" list="capital-marks">
+        <datalist id="capital-marks"></datalist>
+        <div class="range-ends"><small id="capital-min"></small><small id="capital-max"></small></div>
+        <small id="fx-rate"></small>
+      </div>
+      <div class="compare">
+        <article>
+          <h3>Một vé cố định</h3>
+          <p class="caption">Kết quả cho tài khoản <strong id="compare-account"></strong></p>
+          <dl>
+            <div><dt>Rút lần đầu, tính mọi vé</dt><dd id="compare-single-days"></dd></div>
+            <div><dt>Hòa hoặc lỗ sau hai năm</dt><dd id="compare-single-loss"></dd></div>
+          </dl>
+        </article>
+        <article>
+          <h3>Đội quỹ theo mức vốn</h3>
+          <p class="caption" id="fleet-mode"></p>
+          <dl>
+            <div><dt>Rút lần đầu, tính mọi kịch bản</dt><dd id="fleet-days"></dd></div>
+            <div><dt>Hòa hoặc lỗ sau hai năm</dt><dd id="fleet-loss"></dd></div>
+            <div><dt>Hết vốn sau ba năm</dt><dd id="fleet-ruin"></dd></div>
+          </dl>
+        </article>
+      </div>
+      <p class="caption">Vé đơn quy tiền về giá trị hôm nay. Đội quỹ tính trên tiền ròng của cả đội. Các tài khoản cùng bot vẫn có thể thua cùng lúc.</p>
+      <div class="watchouts">
+        <article>
+          <h3>Khi giá khớp lệch nhiều hơn</h3>
+          <p id="stress-summary"></p>
+          <p class="result-label">Lãi ròng sau ba năm của đội quỹ, lấy mốc giữa</p>
+          <p><strong class="money-result" id="fleet-profit"></strong> <small>ở mức cơ sở</small></p>
+          <p><strong class="money-result" id="fleet-stress-profit"></strong> <small>ở mức trượt giá 1,5 lần</small></p>
+        </article>
+        <article>
+          <h3>Vì sao nên tránh đẩy rủi ro quá cao</h3>
+          <p id="risk-summary"></p>
+        </article>
+      </div>
+    </section>
+    <section class="story-section" aria-labelledby="gaps-title">
+      <h2 id="gaps-title">Ba việc còn vướng để lên Top 1% thực tế</h2>
+      <ol class="bottlenecks">
+        <li><strong>Đưa lần rút đầu đến sớm hơn.</strong> Mốc giữa của vé đơn là <span id="gap-days"></span> khi tính mọi vé. Mục tiêu là dưới <span id="goal-days"></span>.</li>
+        <li><strong>Giảm khả năng hòa hoặc lỗ.</strong> Cần kéo mức <span id="gap-loss"></span> về dưới <span id="goal-loss"></span>. <span id="arena-summary"></span></li>
+        <li><strong>Kiểm chứng ngoài dữ liệu đã dùng.</strong> Cần bằng chứng theo dõi trên thị trường mới và chạy thử thực địa trước khi nâng hạng. Tập dữ liệu dành riêng từ 2025 vẫn niêm phong.</li>
+      </ol>
+      <details id="technical">
+        <summary>Xem chi tiết kỹ thuật</summary>
+        <div class="technical-content">
+          <h3>Một vé cân bằng theo giả định trượt giá</h3>
+          <div id="table-single" class="table-scroller" tabindex="0" aria-label="Bảng so sánh một vé"></div>
+          <h3>Đủ chín mức vốn đội quỹ</h3>
+          <div id="table-fleet" class="table-scroller" tabindex="0" aria-label="Bảng so sánh vốn đội quỹ"></div>
+          <h3>Đối chứng với bản AI v1.05-ML đã loại</h3>
+          <p id="ml-verdict" class="caption"></p>
+          <div id="table-ml" class="table-scroller" tabindex="0" aria-label="Bảng đối chứng bản AI"></div>
+          <div id="audit" class="audit"></div>
+        </div>
+      </details>
+    </section>
+  </main>
+  <script id="story-data" type="application/json">__WAVE5_STORY_DATA__</script>
+  <script>
+    "use strict";
+    const byId = (id) => document.getElementById(id);
+    const write = (id, value) => { byId(id).textContent = value; };
+    const data = JSON.parse(byId("story-data").textContent);
+    const format = (value, decimals = 0) => Number(value).toLocaleString("vi-VN", {
+      minimumFractionDigits: decimals, maximumFractionDigits: decimals
+    });
+    const pct = (value) => format(value, 2) + "%";
+    const days = (value) => format(value, 1) + " ngày";
+    const money = (vnd, usd = vnd / data.fx) => format(vnd) + " VND / " + format(usd, 2) + " USD";
+    const stressLevel = (value) => format(value, 1) + " lần";
+    const grades = { BAD: "Xấu", ADEQUATE: "Đủ dùng", GOOD: "Tốt", TOP_1_PCT: "Top 1% thực tế" };
+    const [single, stress] = data.single;
+    const account = money(data.capital_usd * data.fx, data.capital_usd);
+
+    const theme = byId("theme");
+    theme.addEventListener("click", () => {
+      const dark = document.documentElement.dataset.theme === "light";
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      theme.setAttribute("aria-pressed", String(dark));
+      theme.textContent = dark ? "Về chế độ sáng" : "Chế độ tối";
+    });
+
+    write("grade", grades[data.grade]);
+    const currentGrade = document.querySelector('[data-grade="' + data.grade + '"]');
+    currentGrade.classList.add("current");
+    currentGrade.setAttribute("aria-current", "true");
+    const current = document.createElement("small");
+    current.textContent = "Mức hiện tại";
+    currentGrade.append(current);
+    write("cutoff", data.cutoff.split("-").reverse().join("/"));
+    write("invested", money(data.invested_vnd));
+    write("account-capital", account);
+    write("compare-account", account);
+    write("fx-rate", "Tỷ giá báo cáo: 1 USD = " + format(data.fx, 2) + " VND.");
+
+    const phases = [
+      ["Vòng 1", "Trong 12 tháng từ lúc mua vé."],
+      ["Vòng 2", "Chỉ tính vé vào vòng 2, theo dõi 12 tháng từ lúc vào vòng."],
+      ["Đậu cả hai vòng", "Tính trên mọi vé, trong 12 tháng từ lúc mua."],
+      ["Giữ quỹ một năm", "Chỉ tính vé đã được cấp quỹ. Chờ là chưa đủ thời gian theo dõi."]
+    ];
+    const outcomes = [["Đậu", "passed"], ["Rớt", "failed"], ["Chờ", "pending"]];
+    const phaseList = byId("phases");
+    data.phases.forEach((values, index) => {
+      const [label, caption] = phases[index];
+      const item = document.createElement("li");
+      item.className = "phase";
+      item.innerHTML = '<div><h3></h3><small></small></div><div><div class="phase-track" aria-hidden="true"></div><div class="phase-values"></div></div>';
+      item.querySelector("h3").textContent = label;
+      item.querySelector("small").textContent = caption;
+      values.forEach((value, j) => {
+        const [name, color] = outcomes[j];
+        const portion = document.createElement("span");
+        portion.className = color;
+        portion.style.setProperty("--portion", value + "%");
+        item.querySelector(".phase-track").append(portion);
+        const key = document.createElement("span");
+        key.innerHTML = '<span class="dot ' + color + '" aria-hidden="true"></span><span></span> <b></b>';
+        key.querySelector("span:nth-child(2)").textContent = name;
+        key.querySelector("b").textContent = pct(value);
+        item.querySelector(".phase-values").append(key);
+      });
+      phaseList.append(item);
+    });
+
+    write("passed-year", pct(single.pass_eval_12m_pct));
+    write("paid-first", days(single.cond_med_pay1_days));
+    write("paid-all", days(single.uncond_med_pay1_cap730));
+    write("loss-single", pct(single.p_npv24_le_0_pct));
+    write("compare-single-days", days(single.uncond_med_pay1_cap730));
+    write("compare-single-loss", pct(single.p_npv24_le_0_pct));
+    write("single-method", format(data.paths) + " kịch bản mô phỏng, chủ yếu theo số liệu cuối ngày. Mỗi kịch bản đơn vé chỉ mua một vé. Khi tính mọi vé, mô hình gán mốc 730 ngày cho vé chưa rút được tiền. Thời gian mua vé thi lại chưa được đo trong mô hình này.");
+    write("stress-summary", "Khi giá khớp lệch 1,5 lần mức cơ sở, tỷ lệ đậu hai vòng của một vé giảm từ " +
+      pct(single.pass_eval_12m_pct) + " xuống " + pct(stress.pass_eval_12m_pct) +
+      ". Thời gian rút lần đầu tính mọi vé tăng lên " + days(stress.uncond_med_pay1_cap730) + ".");
+    const breaches = data.risk.map((row) => row.modes.trade_level_intraday_1_0x.daily_5pct_hard_breach_pct);
+    const gapBreach = data.risk[1].modes.trade_level_intraday_1_25x_gap.daily_5pct_hard_breach_pct;
+    write("risk-summary", "Tăng rủi ro để thi nhanh làm tăng khả năng phạm trần lỗ ngày 5%. Trong mô phỏng cấp lệnh, tỷ lệ phạm trần là " +
+      pct(breaches[0]) + " ở mức nhanh và " + pct(breaches[1]) +
+      " ở mức rất cao. Mức rất cao lên " + pct(gapBreach) + " khi khoảng nhảy giá tăng thêm 25%.");
+
+    const slider = byId("capital-slider");
+    const capital = (row) => money(row.bankroll_m_vnd * 1_000_000);
+    const fleetModes = {
+      CONSERVATIVE_1_TICKET: "Giữ tối đa một vé thi hoạt động tại một thời điểm.",
+      GATED_STAGGER: "Mở các vé lệch nhau và chỉ mở thêm khi đủ điều kiện vốn.",
+      AGGRESSIVE_PARALLEL: "Có thể mở nhiều vé thi cùng lúc theo mô phỏng."
+    };
+    slider.max = data.fleet.length - 1;
+    data.fleet.forEach((_, i) => {
+      const option = document.createElement("option");
+      option.value = i;
+      byId("capital-marks").append(option);
+    });
+    write("capital-min", capital(data.fleet[0][0]));
+    write("capital-max", capital(data.fleet.at(-1)[0]));
+    slider.value = data.fleet.findIndex(([normal]) => normal.bankroll_m_vnd === 100);
+    function renderCapital() {
+      const [normal, slipped] = data.fleet[Number(slider.value)];
+      const selected = capital(normal);
+      write("selected-capital", selected);
+      slider.setAttribute("aria-valuetext", selected);
+      write("fleet-mode", fleetModes[normal.concurrency_mode]);
+      write("fleet-days", days(normal.uncond_med_pay1_cap730));
+      write("fleet-loss", pct(normal.p_net_le_0_24m_pct));
+      write("fleet-ruin", pct(normal.p_bankroll_ruin_pct));
+      write("fleet-profit", money(normal.median_36m_net_vnd, normal.median_36m_net_usd));
+      write("fleet-stress-profit", money(slipped.median_36m_net_vnd, slipped.median_36m_net_usd));
+    }
+    slider.addEventListener("input", renderCapital);
+    renderCapital();
+
+    write("gap-days", days(single.uncond_med_pay1_cap730));
+    write("goal-days", format(data.goal_days) + " ngày");
+    write("gap-loss", pct(single.p_npv24_le_0_pct));
+    write("goal-loss", format(data.goal_loss_pct) + "%");
+    write("arena-summary", "Đợt này có " + format(data.arena.cluster_a_trials_evaluated) + " lượt thử, " +
+      data.arena.n_added_engines + " phương án đủ chuẩn đưa vào bot chính và " +
+      data.arena.cluster_b_alpha_bench_reserve_count + " phương án dự phòng.");
+
+    function table(id, headings, rows) {
+      const element = document.createElement("table");
+      const header = element.createTHead().insertRow();
+      headings.forEach((label) => {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = label;
+        header.append(cell);
+      });
+      const tbody = element.createTBody();
+      rows.forEach((values) => {
+        const row = tbody.insertRow();
+        values.forEach((value) => { row.insertCell().textContent = value; });
+      });
+      byId(id).append(element);
+    }
+    table("table-single", ["Trượt giá", "Xếp hạng", "Đậu cả hai vòng", "Mất quỹ năm đầu", "Rút lần đầu, mọi vé", "Hòa/lỗ sau hai năm"],
+      data.single.map((row) => [stressLevel(row.friction_mult), grades[row.overall_grade],
+        pct(row.pass_eval_12m_pct), pct(row.fn12_blowup_pct), days(row.uncond_med_pay1_cap730),
+        pct(row.p_npv24_le_0_pct)]));
+    table("table-fleet", ["Vốn", "Lãi ròng trung vị sau 3 năm · cơ sở", "Lãi ròng trung vị sau 3 năm · trượt giá 1,5 lần", "Hòa/lỗ 2 năm · cơ sở", "Hòa/lỗ 2 năm · 1,5 lần"],
+      data.fleet.map(([normal, slipped]) => [capital(normal), money(normal.median_36m_net_vnd, normal.median_36m_net_usd),
+        money(slipped.median_36m_net_vnd, slipped.median_36m_net_usd), pct(normal.p_net_le_0_24m_pct),
+        pct(slipped.p_net_le_0_24m_pct)]));
+    const oofLabels = { PORT_7E_OOF_CONTROL: "v1.03 · mẫu đối chứng", V105_ML_FILTER: "v1.05-ML · bộ lọc", V105_ML_ASYMFLOOR: "v1.05-ML · điều chỉnh rủi ro" };
+    table("table-ml", ["Phiên bản", "Trượt giá", "Đậu cả hai vòng", "Mất quỹ năm đầu", "Rút lần đầu, mọi vé", "Giá trị kỳ vọng / phí"],
+      data.oof.map((row) => [oofLabels[row.cohort], stressLevel(row.friction_mult), pct(row.pass_eval_12m_pct),
+        pct(row.fn12_blowup_pct), days(row.uncond_med_pay1_cap730), format(row.ev_per_fee_npv24, 3) + " lần"]));
+    write("ml-verdict", "So cùng cửa sổ dữ liệu đối chứng. Kết luận nghiên cứu: " + data.ml + ".");
+    write("audit", "Đối soát " + data.audit.artifacts + " tệp, " + data.audit.self_hashes + " mã băm nội dung và " +
+      data.audit.cross_links + " liên kết chéo. Mã SHA-256 SSOT " + data.audit.file_sha256 +
+      " · Nội dung báo cáo " + data.audit.report_sha256 + " · Bộ mô phỏng " + data.audit.simulation_sha256 + ".");
+  </script>
+</body>
+</html>
