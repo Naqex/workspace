@@ -335,7 +335,7 @@ def main() -> None:
     atomic_write_text(OUTPUT / "REPORT.md", "\n".join(lines))
     template = TEMPLATE.read_text(encoding="utf-8")
     embedded = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c")
-    for name, kind in (("wave5_packages_and_risk.html", "full"), ("wave5_risk_summary.html", "compact")):
+    for name, kind in (("wave5_packages_and_risk_details.html", "full"), ("wave5_risk_summary.html", "compact")):
         page = template.replace("__REPORT_KIND__", kind).replace("__RANKING_DATA__", embedded)
         target = RUNTIME / "visuals" / name
         atomic_write_text(target, page)
