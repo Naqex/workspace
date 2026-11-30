@@ -109,7 +109,7 @@
       <label>Cách thi vé<select id="sheet-opening"><option value="all">Tất cả cách thi</option><option value="0">Chỉ 1 vé đang thi tại một thời điểm</option><option value="1">Mở vé thứ hai khi vé trước tới vòng 2 / đã đậu</option><option value="2">Cho tối đa 2 vé thi cùng lúc</option></select></label>
       <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
       <label>Chi phí khớp lệnh<select id="sheet-cost"><option value="1">Cơ sở</option><option value="1.5">Tăng 50%</option><option value="all">Cả hai mức</option></select></label>
-      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lãi giữa · 3 năm cao nhất</option><option value="mean36">Lãi trung bình · 3 năm cao nhất</option><option value="efficiency" selected>Lãi giữa / vốn cao nhất</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
+      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lời tuyệt đối cao nhất · trung vị 3 năm</option><option value="mean36">Lời bình quân cao nhất · 3 năm</option><option value="efficiency" selected>Hiệu quả vốn cao nhất · lãi giữa / vốn</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
       <label>Thứ tự các dòng<select id="sheet-order"><option value="group">Nhóm theo ngân sách và bảng giá</option><option value="global" selected>Xếp chung theo tiêu chí đã chọn</option></select></label>
       <label>Số phương án<select id="sheet-limit"><option value="all">Toàn bộ phương án cuối</option><option value="5">Hiện 5 dòng đầu mỗi nhóm</option><option value="1">Hiện 1 dòng đầu mỗi nhóm</option></select></label>
     </div>
@@ -127,6 +127,7 @@
     <details id="ranking-method">
       <summary>Tiêu chí xếp hạng có nghĩa gì?</summary>
       <p>Đây là xếp theo một chỉ số, chưa phải điểm tổng hợp được kiểm định để chọn phương án tốt nhất. Không cộng điểm lợi nhuận và an toàn bằng trọng số tự đặt.</p>
+      <p>Muốn xem phương án tạo ra nhiều tiền lời nhất, chọn “Lời tuyệt đối cao nhất · trung vị 3 năm”. Muốn xem mỗi đồng vốn ban đầu tạo ra bao nhiêu lời, chọn “Hiệu quả vốn”. Với cùng ngân sách, hai tiêu chí này cho cùng thứ tự. Khi mới bắt đầu, hãy so đúng gói, ngân sách và bảng giá của mình; đọc thêm tỷ lệ hòa/lỗ và kết quả khi chi phí tăng 50%, rồi mới xem lợi nhuận.</p>
       <ul>
         <li><strong>Lãi giữa / vốn:</strong> trung vị lãi ròng sau 36 tháng chia toàn bộ ngân sách ban đầu, gồm cả tiền dự phòng. Cao hơn đứng trước.</li>
         <li><strong>Lãi giữa:</strong> trung vị lãi ròng sau 36 tháng. <strong>Lãi trung bình:</strong> bình quân lãi ròng của 10.000 kịch bản, có thể bị vài kết quả rất lớn kéo lên. Cao hơn đứng trước.</li>
@@ -172,7 +173,7 @@
     <p>Mô hình mới giữ nguyên tín hiệu, có thi lại, phí thường sau ngày đầu, giới hạn tổng quy mô và tăng quy mô theo điều kiện. Vé chạm ngưỡng dừng lỗ nội bộ sẽ dừng vĩnh viễn. Vì khác chính sách mua vé và dừng nội bộ, không ghép số liệu với bảng 972 trường hợp cũ.</p>
     <p>Các mốc thời gian quy đổi theo 252 ngày giao dịch/năm; tăng quy mô dùng mốc 84 ngày cho bốn tháng. PnL khi tăng quy mô được nhân theo quy mô mới; chưa xác minh khớp lệnh thực ở các tài khoản lớn. Chưa trừ thuế và chi phí vận hành như điện hoặc máy chủ.</p>
     <p>Giá Việt Nam lưu ngày 26/11/2026, cộng giả định phí thanh toán 2,5%; tỷ giá 25.765,94 VND/USD. Giá checkout hiện tại từng gói chưa được xác nhận. Kịch bản Black Friday chỉ giảm giá vé thực mua ngày đầu; chưa xác minh giới hạn số vé ưu đãi hay điều khoản kích hoạt cho từng đơn.</p>
-    <p><a href="wave5_packages_and_risk_details.html">Bảng chi tiết Đợt 5 trước đây</a> · <a href="wave5_owner_story.html">Giải thích bot và hành trình thi quỹ</a></p>
+    <p><a id="data-index-link" href="#">Mục lục dữ liệu và cách tra từng trường hợp</a> · <a href="wave5_packages_and_risk_details.html">Bảng chi tiết Đợt 5 trước đây</a> · <a href="wave5_owner_story.html">Giải thích bot và hành trình thi quỹ</a></p>
   </details>
   <p class="foot">Chưa mua vé, chưa gửi lệnh, không dùng dữ liệu giá từ 2025 trở đi. Chi phí thực hiện nghiên cứu: 0 VND / 0 USD.</p>
 </main>
@@ -478,6 +479,7 @@ for (const sid of ["T1_ULTRA_SAFE", "T2_SAFE_C00", "C00", "T3_BALANCED_EV", "C10
   el("speed-definitions-rows").append(tr);
 }
 el("ranked-count").textContent = fmt(data.ranked_count);
+el("data-index-link").href = data.data_index_href;
 document.querySelectorAll(".ranked-count").forEach(e => e.textContent = fmt(data.ranked_count));
 el("screened-count").textContent = fmt(data.screened_count);
 el("speed-count").textContent = fmt(data.protocol.schedules.length);

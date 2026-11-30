@@ -12,6 +12,117 @@ from quant_core.io_utils import atomic_write_text, sha256_file
 from quant_factory.wave5.owner_budget_inputs import OUT, RUNTIME
 
 
+def write_index(results: dict, *, out: Path) -> None:
+    """Index existing results and raw archive members without copying their metrics."""
+    records, archives = {}, []
+    for gi, group in enumerate(results["groups"]):
+        archive = out / "confirmed" / group["path_file"]
+        if sha256_file(archive) != group["path_sha256"]:
+            raise ValueError("Indexed path archive digest mismatch")
+        archives.append({"path": str(archive.resolve()), "sha256": group["path_sha256"]})
+        for ri, row in enumerate(group["rows"]):
+            key = f"{group['budget']:g}:{str(group['sale']).lower()}:{group['friction']:g}:{row['id']}"
+            if key in records:
+                raise ValueError("Duplicate indexed case")
+            variants = [results["variants"][v] for v in row["plan"]]
+            records[key] = {
+                "budget_m_vnd": group["budget"],
+                "sale": group["sale"],
+                "friction": group["friction"],
+                "row_id": row["id"],
+                "json_pointer": f"/groups/{gi}/rows/{ri}",
+                "profiles": [v["schedule"] for v in variants],
+                "packages_usd": [v["capital_usd"] for v in variants],
+                "opening": row["opening"],
+                "reinvest": row["reinvest"],
+                "reserve": row["reserve"],
+                "research_only": row.get("research_only", False),
+                "raw_archive": str(archive.resolve()),
+                "raw_member": row["id"],
+            }
+    sources = [
+        out / name for name in ("results.json", "protocol.json", "inputs.json", "account_tapes.npz.zst", "REPORT.md")
+    ]
+    sources += [
+        RUNTIME / "wave5_master_metrics.json",
+        RUNTIME / "pareto/mc_spectrum_all_cases.json",
+        RUNTIME / "pareto/mc_spectrum_summary.json",
+        RUNTIME.parent / "offensive4/ai/prospective_shadow_ledger.json",
+    ]
+    sources += [
+        out / "validation.json",
+        out / "playwright.json",
+        out / "verifier/adversarial-receipt.json",
+        out / "PROFILE-GUIDANCE.md",
+    ]
+    sources = [p for p in sources if p.exists()]
+    example = "10:false:1:30:o1:i0.8:r0"
+    if example not in records:
+        example = next(iter(records))
+    document = {
+        "schema": "owner-budget-data-index-v1",
+        "results_path": str((out / "results.json").resolve()),
+        "results_sha256": sha256_file(out / "results.json"),
+        "case_count": len(records),
+        "group_count": len(results["groups"]),
+        "holdout_rows_analysed": results["holdout_rows_analysed"],
+        "order_send_count": results["order_send_count"],
+        "sources": [{"path": str(p.resolve()), "sha256": sha256_file(p)} for p in sources],
+        "archives": archives,
+        "cases": records,
+    }
+    atomic_write_text(out / "index.json", json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+    lines = [
+        "# Mục lục dữ liệu bảng ngân sách, gói thi và mức rủi ro",
+        "",
+        f"{len(records):,} trường hợp / {len(results['groups'])} nhóm. "
+        "Dùng dữ liệu đã nghiên cứu đến hết 2024; không đọc giá Holdout 2025+.",
+        "",
+        "- [Trang để xem và lọc](../visuals/wave5_packages_and_risk.html#rankings)",
+        "- [Báo cáo và đối chứng 10K sale](REPORT.md)",
+        "- [Số liệu nguồn duy nhất](results.json): không ghép với bảng 972 trường hợp cũ.",
+        "- [Chỉ mục máy đọc](index.json): lọc theo ngân sách, sale, chi phí, gói, profile và cách mở vé. "
+        "Mỗi trường hợp dẫn tới JSON Pointer và đúng member trong archive nén; không nhân bản lợi nhuận.",
+        "- [Quy tắc mô phỏng](protocol.json) và [nguồn đầu vào](inputs.json)",
+        "- [Kiểm tra lần tính kết quả](validation.json), [kiểm tra trình duyệt lần tính](playwright.json), "
+        "[kiểm toán độc lập](verifier/adversarial-receipt.json)",
+        "- [Nguồn Wave 5 gốc](../wave5_master_metrics.json) và "
+        "[kiểm tra lỗ trong ngày T4/T5](../pareto/mc_spectrum_summary.json): trường intraday_trade_dd_audit.",
+        "",
+        "## Tra một dòng",
+        "",
+        "Khóa: ngân_sách_triệu_VND:sale_true_false:hệ_số_chi_phí:row_id. "
+        f"Ví dụ một khóa có thật trong bộ này: {example}.",
+        "Đọc json_pointer trong results.json; raw_archive + raw_member dẫn tới 10.000 đường thô. "
+        "SHA256 trong chỉ mục dùng để kiểm tệp nguồn còn đúng phiên bản.",
+        "",
+        "## Đọc thứ hạng",
+        "",
+        "- Lời tuyệt đối: median36 giảm dần, hoặc mean36 giảm dần nếu muốn bình quân. "
+        "Trung vị ít bị một số kết quả rất lớn kéo lên hơn bình quân.",
+        "- Hiệu quả vốn: median36 / toàn bộ ngân sách ban đầu, gồm tiền dự phòng; giảm dần.",
+        "- Rủi ro hòa/lỗ: loss24 tăng dần; mốc rút đầu: payout_capped_days tăng dần.",
+        "- Hạng toàn bộ dùng mọi trường hợp; hạng cùng nhóm dùng cùng ngân sách, bảng giá, chi phí. "
+        "Đồng điểm được đồng hạng kiểu 1, 1, 3. Lọc chỉ ẩn dòng; không tính lại hạng.",
+        "- T4/T5 và kế hoạch trộn có chúng chỉ nghiên cứu. Hạng cao không phải chứng nhận vận hành.",
+        "",
+        "## Cập nhật",
+        "",
+        "Chạy lại module quant_factory.wave5.build_owner_budget_guide --speeds bằng Python của repo "
+        "với PYTHONPATH=tooling/ai-engines. Lệnh chỉ dựng trang/báo cáo/chỉ mục từ kết quả đã có; "
+        "không chạy lại chiến lược hay mở dữ liệu giá mới.",
+        "",
+    ]
+    if (out / "PROFILE-GUIDANCE.md").exists():
+        lines += [
+            "## Cách chọn để kiểm chứng tiếp",
+            "",
+            "[Giải thích thứ hạng, bằng chứng rủi ro T4 và đối chứng 10K sale](PROFILE-GUIDANCE.md).",
+            "",
+        ]
+    atomic_write_text(out / "INDEX.md", "\n".join(lines))
+
+
 def write_report(results: dict, *, out: Path | None = None) -> None:
     out = OUT if out is None else out
     labels = {
@@ -176,6 +287,7 @@ def build(*, source: Path | None = None) -> Path:
     }
     results["ranked_count"] = sum(len(g["rows"]) for g in results["groups"])
     results["screened_count"] = sum(g["screened"] for g in results["groups"])
+    results["data_index_href"] = "../" + out.name + "/INDEX.md"
     shadow = json.loads((RUNTIME.parent / "offensive4/ai/prospective_shadow_ledger.json").read_bytes())
     summary = shadow.get("summary", {})
     results["readiness"] = {
@@ -189,6 +301,7 @@ def build(*, source: Path | None = None) -> Path:
     target = RUNTIME / "visuals/wave5_packages_and_risk.html"
     atomic_write_text(target, template.replace("__BUDGET_DATA__", payload))
     write_report(results, out=out)
+    write_index(results, out=out)
     return target
 
 

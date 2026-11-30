@@ -53,3 +53,63 @@ def test_research_only_preferred_cannot_publish(tmp_path):
     (tmp_path / "results.json").write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="Research-only comparison gate"):
         guide.build(source=tmp_path)
+
+
+def indexed_fixture(tmp_path, monkeypatch):
+    monkeypatch.setattr(guide, "RUNTIME", tmp_path)
+    (tmp_path / "confirmed").mkdir()
+    archive = tmp_path / "confirmed/raw.npz.zst"
+    archive.write_bytes(b"frozen raw member fixture")
+    row = {
+        "id": "5:o0:i0.4:r0",
+        "plan": [0],
+        "opening": 0,
+        "reinvest": 0.4,
+        "reserve": False,
+        "research_only": False,
+    }
+    result = {
+        "variants": [{"schedule": "T3_BALANCED_EV", "capital_usd": 10000}],
+        "groups": [
+            {
+                "budget": 10,
+                "sale": True,
+                "friction": 1.0,
+                "rows": [row],
+                "path_file": archive.name,
+                "path_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            }
+        ],
+        "holdout_rows_analysed": 0,
+        "order_send_count": 0,
+    }
+    (tmp_path / "results.json").write_text(json.dumps(result), encoding="utf-8")
+    return result, archive
+
+
+def test_data_index_resolves_exact_source_row_without_copying_profit(tmp_path, monkeypatch):
+    result, _ = indexed_fixture(tmp_path, monkeypatch)
+    guide.write_index(result, out=tmp_path)
+    index = json.loads((tmp_path / "index.json").read_bytes())
+    entry = index["cases"]["10:true:1:5:o0:i0.4:r0"]
+    source = json.loads((tmp_path / "results.json").read_bytes())
+    for part in entry["json_pointer"].split("/")[1:]:
+        source = source[int(part)] if isinstance(source, list) else source[part]
+    assert source["id"] == entry["row_id"] == entry["raw_member"]
+    assert entry["profiles"] == ["T3_BALANCED_EV"]
+    assert "median36" not in entry
+    assert index["results_sha256"] == hashlib.sha256((tmp_path / "results.json").read_bytes()).hexdigest()
+
+
+def test_changed_raw_archive_cannot_be_indexed_as_verified(tmp_path, monkeypatch):
+    result, archive = indexed_fixture(tmp_path, monkeypatch)
+    archive.write_bytes(b"different version")
+    with pytest.raises(ValueError, match="archive digest"):
+        guide.write_index(result, out=tmp_path)
+
+
+def test_duplicate_case_key_cannot_silently_replace_an_index_entry(tmp_path, monkeypatch):
+    result, _ = indexed_fixture(tmp_path, monkeypatch)
+    result["groups"][0]["rows"] *= 2
+    with pytest.raises(ValueError, match="Duplicate indexed case"):
+        guide.write_index(result, out=tmp_path)
