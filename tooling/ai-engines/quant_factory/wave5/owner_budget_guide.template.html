@@ -66,6 +66,7 @@
   </div>
   <p class="hint" id="cost-state" hidden></p>
   <p class="hint" id="sale-state" hidden></p>
+  <p><a href="#rankings">Đi tới bảng xếp hạng ↓</a></p>
   <div class="choice" aria-label="Điều bạn ưu tiên">
     <button data-goal="preferred" aria-pressed="true">Cân bằng lãi và rủi ro</button>
     <button data-goal="profit" aria-pressed="false">Lãi kỳ vọng cao nhất</button>
@@ -83,6 +84,17 @@
     <p class="hint" id="tie"></p>
     <p class="note" id="stress"></p>
   </div>
+  <section id="rankings">
+    <h2>Bảng xếp hạng theo ngân sách bạn chọn</h2>
+    <div class="inputs">
+      <label>Xếp hạng theo<select id="rank-sort"><option value="median36">Lãi ở kết quả giữa cao nhất · 3 năm</option><option value="mean36">Lãi trung bình cao nhất · 3 năm</option><option value="loss24">Tỷ lệ hòa/lỗ thấp nhất · 2 năm</option><option value="payout_capped_days">Mốc rút đầu sớm hơn</option></select></label>
+      <label>Chi phí khớp lệnh<select id="friction"><option value="1">Chi phí cơ sở</option><option value="1.5">Chi phí ma sát tăng 50%</option></select></label>
+    </div>
+    <p id="rank-summary" class="hint" aria-live="polite"></p>
+    <div class="scroll" tabindex="0" aria-label="Bảng so sánh các phương án đã kiểm tra lại"><table><thead><tr><th>Hạng</th><th>Phương án</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th></tr></thead><tbody id="ranking"></tbody></table></div>
+    <button id="rank-all" aria-expanded="false">Xem toàn bộ thứ hạng</button>
+    <p class="hint">Chỉ xếp các phương án cuối đã kiểm tra trên 10.000 kịch bản, trong cùng ngân sách, bảng giá và chi phí. Đây là thứ hạng mô phỏng.</p>
+  </section>
   <section>
     <h2>Trong mô phỏng, tiền đi qua những bước nào?</h2>
     <p class="note" id="readiness"></p>
@@ -97,11 +109,9 @@
     <p class="hint">So cùng bảng giá và chi phí khớp lệnh. Có nhiều tiền hơn không buộc bạn mua thêm vé; phần để dành vẫn là tiền của bạn.</p>
   </section>
   <details>
-    <summary>Xem bảng xếp hạng và cách tính</summary>
-    <div class="inputs"><label>Nếu khớp lệnh đắt hơn dự kiến?<select id="friction"><option value="1">Chi phí cơ sở</option><option value="1.5">Chi phí ma sát tăng 50%</option></select></label></div>
+    <summary>Xem cách tính và giới hạn</summary>
     <p id="scope"></p>
     <p>Chi phí ma sát gồm các khoản thực thi trong mô hình; tăng 50% không có nghĩa giá vé thi tăng 50%. Vé cùng bot dùng chung đường thị trường, nên có thể cùng thua.</p>
-    <div class="scroll" tabindex="0" aria-label="Bảng so sánh các phương án đã kiểm tra lại"><table><thead><tr><th>Phương án</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th></tr></thead><tbody id="ranking"></tbody></table></div>
     <p>“Cân bằng” là quy tắc lựa chọn của báo cáo: trong các phương án giữ ít nhất 90% mức lãi giữa tốt nhất, chọn phương án có tỷ lệ hòa/lỗ hai năm thấp nhất. Đây là giả định so sánh có thể xem xét lại, không phải ngưỡng bạn đã cam kết.</p>
     <p>Quét bước đầu trên 128 đường thị trường, lọc lại trên 1.024 đường khác, rồi kiểm tra các phương án cuối trên 10.000 đường dùng chung. Chọn từ cùng một kho dữ liệu đã nghiên cứu có thể làm kết quả lạc quan. Đổi hạt giống mô phỏng chỉ kiểm độ ổn định phép tính; không thay thế dữ liệu thị trường mới.</p>
     <p>Phạm vi: năm cỡ gói × bốn cách đặt rủi ro đã có; kế hoạch một gói hoặc hai gói/cách đặt rủi ro khác nhau, ba cách mở vé, hai tỷ lệ tái đầu tư và hai cách giữ tiền dự phòng. Không phải mọi danh mục tùy ý. Kế hoạch hai gói phải đủ tiền mua trước khi có lợi nhuận. Mô hình giới hạn 12 tài khoản đang hoạt động; đây là giới hạn phép so sánh, không phải luật FTMO, và có thể hạn chế kế hoạch dùng nhiều gói nhỏ.</p>
@@ -131,6 +141,7 @@ const labels = {
 };
 const openings = ["Thi lần lượt, mỗi lần một vé", "Mở thêm khi vé trước tới vòng 2 hoặc đã đậu", "Cho tối đa hai vé thi cùng lúc"];
 let goal = "preferred";
+let showAllRanks = false;
 for (const amount of data.protocol.budgets_m_vnd) {
   const option = document.createElement("option");
   option.value = amount;
@@ -223,12 +234,19 @@ function render() {
     block.append(title, text);
     el("budget-comparison").append(block);
   }
-  el("scope").textContent = fmt(group.screened) + " cấu hình được sàng lọc ở mức tiền/bảng giá/chi phí này; " + fmt(group.refined) + " cấu hình được lọc lại. Danh sách cuối được gộp từ cả hai mức chi phí, thêm phương án giữ tiền: " + fmt(group.confirmed) + " cấu hình, mỗi cấu hình kiểm tra trên 10.000 đường mô phỏng. Bảng dưới xếp theo lãi giữa 3 năm.";
+  el("scope").textContent = fmt(group.screened) + " cấu hình được sàng lọc ở mức tiền/bảng giá/chi phí này; " + fmt(group.refined) + " cấu hình được lọc lại. Danh sách cuối được gộp từ cả hai mức chi phí, thêm phương án giữ tiền: " + fmt(group.confirmed) + " cấu hình, mỗi cấu hình kiểm tra trên 10.000 đường mô phỏng. Bảng xếp hạng phía trên đổi theo tiêu chí bạn chọn.";
   el("ranking").replaceChildren();
-  for (const candidate of group.rows) {
+  const metric = el("rank-sort").value;
+  const ascending = ["loss24", "payout_capped_days"].includes(metric);
+  const ranked = [...group.rows].sort((a,b) => (ascending ? 1 : -1) * (a[metric]-b[metric]) || b.median36-a.median36 || a.id.localeCompare(b.id));
+  const visible = showAllRanks ? ranked : ranked.slice(0,5);
+  el("rank-summary").textContent = "Ngân sách " + money(budget*1e6/data.fx) + " · " + (group.sale ? "Black Friday" : "Giá thường") + ". Hiện " + visible.length + "/" + ranked.length + " phương án, từ hạng cao xuống thấp.";
+  el("rank-all").textContent = showAllRanks ? "Thu gọn về Top 5" : "Xem toàn bộ " + ranked.length + " thứ hạng";
+  el("rank-all").setAttribute("aria-expanded",String(showAllRanks));
+  for (const [index,candidate] of visible.entries()) {
     const tr = document.createElement("tr");
     const description = candidate.plan.length ? candidate.plan.map(describe).join(" + ") + "; " + openings[candidate.opening] + "; tái đầu tư " + fmt(candidate.reinvest * 100) + "%; " + (candidate.reserve ? "giữ lượt dự phòng" : "không giữ lượt riêng") : "Giữ tiền, chưa mua vé";
-    for (const value of [description, money(candidate.median36), money(candidate.mean36), fmt(candidate.loss24, 2) + "%", payout(candidate)]) {
+    for (const value of [index+1, description, money(candidate.median36), money(candidate.mean36), fmt(candidate.loss24, 2) + "%", payout(candidate)]) {
       const td = document.createElement("td");
       td.textContent = value;
       tr.append(td);
@@ -241,7 +259,8 @@ document.querySelectorAll("[data-goal]").forEach(button => button.addEventListen
   document.querySelectorAll("[data-goal]").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
   render();
 }));
-["budget", "price", "friction"].forEach(id => el(id).addEventListener("change", render));
+["budget", "price", "friction", "rank-sort"].forEach(id => el(id).addEventListener("change", () => {showAllRanks=false; render();}));
+el("rank-all").addEventListener("click", () => {showAllRanks=!showAllRanks; render();});
 el("theme").addEventListener("click", () => {
   const dark = document.documentElement.dataset.theme === "light";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
