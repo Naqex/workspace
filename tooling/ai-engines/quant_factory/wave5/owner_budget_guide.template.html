@@ -98,19 +98,19 @@
   </div>
   <section id="rankings">
     <h2>Bảng tổng hợp mọi ngân sách và phương án</h2>
-    <p>Mỗi dòng là một phương án ở một mức vốn. Mặc định hiện tất cả ngân sách và cả hai bảng giá, theo chi phí khớp lệnh cơ sở.</p>
+    <p>Mỗi dòng là một phương án ở một mức vốn. Mặc định hiện tất cả ngân sách và cả hai bảng giá, xếp chung theo lãi giữa trên mỗi đồng vốn, từ cao xuống thấp; chi phí khớp lệnh cơ sở.</p>
     <div class="sheet-controls">
       <label>Ngân sách<select id="sheet-budget"><option value="all">Tất cả ngân sách</option></select></label>
       <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
       <label>Chi phí khớp lệnh<select id="sheet-cost"><option value="1">Cơ sở</option><option value="1.5">Tăng 50%</option><option value="all">Cả hai mức</option></select></label>
-      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lãi giữa · 3 năm cao nhất</option><option value="mean36">Lãi trung bình · 3 năm cao nhất</option><option value="efficiency">Lãi giữa / vốn cao nhất</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
-      <label>Thứ tự các dòng<select id="sheet-order"><option value="group">Nhóm theo ngân sách và bảng giá</option><option value="global">Xếp chung theo tiêu chí đã chọn</option></select></label>
+      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lãi giữa · 3 năm cao nhất</option><option value="mean36">Lãi trung bình · 3 năm cao nhất</option><option value="efficiency" selected>Lãi giữa / vốn cao nhất</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
+      <label>Thứ tự các dòng<select id="sheet-order"><option value="group">Nhóm theo ngân sách và bảng giá</option><option value="global" selected>Xếp chung theo tiêu chí đã chọn</option></select></label>
       <label>Số phương án<select id="sheet-limit"><option value="all">Toàn bộ phương án cuối</option><option value="5">Top 5 mỗi nhóm</option><option value="1">Top 1 mỗi nhóm</option></select></label>
     </div>
     <p id="sheet-summary" class="hint" aria-live="polite"></p>
     <p class="hint">“Hạng trong nhóm” chỉ so cùng ngân sách, giá vé và chi phí. Xếp chung có thể ưu tiên vốn lớn; chọn “Lãi giữa / vốn” để so hiệu quả vốn. Cuộn ngang để xem đủ cột, bấm “Xem” để đọc workflow của một dòng.</p>
     <div class="sheet-scroll" tabindex="0" aria-label="Bảng tổng hợp nhiều ngân sách như bảng tính">
-      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng trong nhóm</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
+      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th id="sheet-rank-head">Hạng chung</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
     </div>
     <p class="hint">Chỉ gồm các phương án cuối đã xác nhận trên 10.000 kịch bản, không phải toàn bộ 97.264 ô sàng lọc. Giá sale dùng bảng đã lưu, chưa xác minh checkout hiện tại. Kết quả là mô phỏng để học và so sánh.</p>
   </section>
@@ -333,13 +333,10 @@ function renderSheet() {
   }
   if (el("sheet-order").value === "global") entries.sort((a, b) => direction * (score(a.row, a.group) - score(b.row, b.group)) || b.row.median36 - a.row.median36 || a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.row.id.localeCompare(b.row.id));else entries.sort((a, b) => a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.group.friction - b.group.friction || a.rank - b.rank);
   el("sheet-summary").textContent = fmt(entries.length) + " dòng · " + new Set(entries.map(e => e.group.budget)).size + " mức ngân sách · " + countGroups + " nhóm giá/chi phí. " + (el("sheet-order").value === "global" ? "Đang xếp chung theo tiêu chí đã chọn." : "Mỗi nhóm ngân sách/giá/chi phí có thứ hạng riêng.");
+  el("sheet-rank-head").textContent=el("sheet-order").value === "global" ? "Hạng chung" : "Hạng trong nhóm";
   const fragment = document.createDocumentFragment();
   let previous = "";
-  for (const {
-    group,
-    row,
-    rank
-  } of entries) {
+  for (const [position, {group,row,rank}] of entries.entries()) {
     const tr = document.createElement("tr"),
       key = group.budget + ":" + group.sale + ":" + group.friction;
     tr.dataset.budget = group.budget;
@@ -351,7 +348,7 @@ function renderSheet() {
     previous = key;
     const plan = row.plan.length ? row.plan.map(describe).join(" → ") : "Giữ tiền, chưa mua vé";
     const workflow = row.plan.length ? openings[row.opening] + "; tái đầu tư " + fmt(row.reinvest * 100) + "%; " + (row.reserve ? "giữ lượt dự phòng" : "không giữ lượt riêng") : "Không mất phí, không có lãi mô phỏng";
-    for (const value of [money(group.budget * 1e6 / data.fx), group.sale ? "Black Friday" : "Giá thường", group.friction === 1 ? "Cơ sở" : "Tăng 50%", rank, plan, workflow, money(row.initial_fees), money(row.initial_cash), money(row.median36), money(row.mean36), fmt(row.median36 / (group.budget * 1e6 / data.fx), 2) + " lần", fmt(row.loss24, 2) + "%", payout(row)]) {
+    for (const value of [money(group.budget * 1e6 / data.fx), group.sale ? "Black Friday" : "Giá thường", group.friction === 1 ? "Cơ sở" : "Tăng 50%", el("sheet-order").value === "global" ? position+1 : rank, plan, workflow, money(row.initial_fees), money(row.initial_cash), money(row.median36), money(row.mean36), fmt(row.median36 / (group.budget * 1e6 / data.fx), 2) + " lần", fmt(row.loss24, 2) + "%", payout(row)]) {
       const td = document.createElement("td");
       td.textContent = value;
       tr.append(td);
