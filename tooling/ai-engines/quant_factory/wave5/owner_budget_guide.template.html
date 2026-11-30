@@ -23,25 +23,46 @@
     select { width:100%; min-width:0; }
     .sheet-controls { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:12px 0; }
     .hint { color:var(--muted); font-size:14px; }
-    .sheet-scroll { max-height:calc(100dvh - 350px); min-height:280px; overflow:auto; border:1px solid var(--line); }
+    html { scrollbar-gutter:stable; }
+    body:has(dialog[open]) { overflow:hidden; }
+    .sheet-scroll { overflow-x:auto; border:1px solid var(--line); }
+    .primary-filters { grid-template-columns:repeat(5,minmax(0,1fr)); }
+    .table-toolbar,.pager { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin:10px 0; }
+    .column-views { display:flex; gap:6px; flex-wrap:wrap; }
+    .column-views button[aria-pressed=true] { background:var(--green); color:var(--bg); border-color:var(--green); }
+    .page-size-label { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+    .page-size-label select { width:76px; }
+    .pager p { margin:0; }
+    .pager > div { display:flex; align-items:center; gap:8px; }
+    .row-context { display:none; color:var(--muted); font-size:14px; margin-top:5px; }
+    .cell-money { display:block; }
+    .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+    #history-money { display:none; }
     table { width:100%; border-collapse:separate; border-spacing:0; }
     th,td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
     th { background:var(--soft); }
-    #budget-sheet { min-width:2900px; }
-    #budget-sheet th { position:sticky; top:0; z-index:2; }
-    #budget-sheet th:first-child { left:0; z-index:3; }
-    #budget-sheet td:first-child { position:sticky; left:0; z-index:1; background:var(--paper); font-weight:650; min-width:160px; }
-    #budget-sheet td { min-width:130px; }
-    #budget-sheet td:nth-child(6),#budget-sheet td:nth-child(7) { min-width:250px; }
-    #budget-sheet tr.group-start td { border-top:2px solid var(--green); }
+    #budget-sheet { table-layout:auto; }
+    #budget-sheet th { position:sticky; top:0; z-index:1; }
+    #budget-sheet th,#budget-sheet td { min-width:0; overflow-wrap:normal; }
+    #budget-sheet td { position:relative; }
+    #budget-sheet th { font-size:14px; }
+    #budget-sheet th:nth-child(4),#budget-sheet td:nth-child(4),#budget-sheet th:nth-child(5),#budget-sheet td:nth-child(5) { width:68px; min-width:60px; }
+    #budget-sheet td:nth-child(6) { width:24%; }
+    #budget-sheet td:last-child { width:100px; }
+    #budget-sheet tr.group-start td { border-top:1px solid var(--line); }
     #budget-sheet tbody tr:hover td { background:var(--soft); }
-    @media(min-width:900px) { #budget-sheet th:last-child { right:0; z-index:3; } #budget-sheet td:last-child { position:sticky; right:0; z-index:1; background:var(--paper); } }
+    #budget-sheet[data-columns="all"] { min-width:2800px; }
+    #budget-sheet[data-columns="overview"] :is(th,td):not(:nth-child(1),:nth-child(4),:nth-child(5),:nth-child(6),:nth-child(10),:nth-child(13),:nth-child(14),:nth-child(21)),
+    #budget-sheet[data-columns="costs"] :is(th,td):not(:nth-child(1),:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(6),:nth-child(7),:nth-child(8),:nth-child(9),:nth-child(21)),
+    #budget-sheet[data-columns="tickets"] :is(th,td):not(:nth-child(1),:nth-child(4),:nth-child(6),:nth-child(15),:nth-child(16),:nth-child(17),:nth-child(18),:nth-child(19),:nth-child(20),:nth-child(21)) { display:none; }
     details { margin-top:12px; }
     details p { max-width:100ch; }
     dialog { width:min(1100px,calc(100vw - 32px)); max-height:90dvh; overflow:auto; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:6px; padding:20px; }
     dialog::backdrop { background:#0008; }
+    .dialog-heading { position:sticky; top:0; background:var(--bg); z-index:2; padding:6px 0; }
     .scroll { overflow:auto; margin:12px 0; }
-    #history-table { min-width:850px; }
+    #history-table { table-layout:fixed; }
+    #history-table th,#history-table td { overflow-wrap:anywhere; padding:8px; }
     .history-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:12px 0; }
     .ticket-pass { color:#17613e; background:#e4f3e9; }
     .ticket-fail { color:#982c31; background:#fbe7e8; }
@@ -49,36 +70,75 @@
     :root[data-theme=dark] .ticket-pass { color:#b0eac8; background:#173d2b; }
     :root[data-theme=dark] .ticket-fail { color:#ffc4c7; background:#51292c; }
     :root[data-theme=dark] .ticket-pending { color:#ffe1a3; background:#493b20; }
-    .ticket-token { display:inline-block; padding:3px 8px; border-radius:4px; white-space:nowrap; }
+    .ticket-token { display:inline-block; padding:3px 8px; border-radius:4px; white-space:normal; }
     @media(max-width:900px) { .sheet-controls { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-    @media(max-width:600px) { main { padding:12px; } h1,h2 { font-size:19px; } .sheet-controls { grid-template-columns:repeat(2,minmax(0,1fr)); } .history-filters { grid-template-columns:1fr; } dialog { padding:14px; } }
+    @media(max-width:760px) {
+      #budget-sheet:not([data-columns="all"]) th:nth-child(1),#budget-sheet:not([data-columns="all"]) td:nth-child(1),
+      #budget-sheet:not([data-columns="all"]) th:nth-child(5),#budget-sheet:not([data-columns="all"]) td:nth-child(5),
+      #budget-sheet[data-columns="overview"] th:nth-child(14),#budget-sheet[data-columns="overview"] td:nth-child(14) { display:none; }
+      #budget-sheet .row-context { display:block; }
+      #budget-sheet td:nth-child(6) { width:32%; }
+      #budget-sheet th,#budget-sheet td { padding:8px 6px; }
+      #budget-sheet td:last-child { width:72px; }
+    }
+    @media(max-width:500px) {
+      .table-toolbar { display:grid; grid-template-columns:1fr; gap:8px; }
+      .column-views { display:grid; grid-template-columns:1fr 1fr; }
+      .page-size-label { justify-self:end; }
+      .pager { align-items:flex-start; }
+      #budget-sheet[data-columns="overview"] th:nth-child(13),#budget-sheet[data-columns="overview"] td:nth-child(13) { display:none; }
+      #budget-sheet:not([data-columns="all"]) th:nth-child(4),#budget-sheet:not([data-columns="all"]) td:nth-child(4) { width:48px; min-width:44px; }
+      #budget-sheet:not([data-columns="all"]) td:nth-child(6) { width:36%; }
+      #budget-sheet[data-columns="costs"],#budget-sheet[data-columns="tickets"] { min-width:570px; }
+      #history-money { display:inline-block; }
+      #history-table { table-layout:auto; }
+      #history-table th,#history-table td { overflow-wrap:normal; padding:6px 4px; }
+      #history-table .ticket-token { padding:3px 4px; }
+      #history-table[data-money="false"] th:nth-child(6),#history-table[data-money="false"] td:nth-child(6),
+      #history-table[data-money="false"] th:nth-child(7),#history-table[data-money="false"] td:nth-child(7),
+      #history-table[data-money="true"] th:nth-child(4),#history-table[data-money="true"] td:nth-child(4),
+      #history-table[data-money="true"] th:nth-child(5),#history-table[data-money="true"] td:nth-child(5) { display:none; }
+    }
+    @media(max-width:600px) { .primary-filters > label:last-child { grid-column:1 / -1; } main { padding:12px; } h1,h2 { font-size:19px; } .sheet-controls { grid-template-columns:repeat(2,minmax(0,1fr)); } .history-filters { grid-template-columns:1fr; } dialog { padding:14px; } }
   </style>
 </head>
 <body>
 <main>
-  <header><h1>Bảng xếp hạng phương án</h1><button id="theme" aria-pressed="false">Chế độ tối</button></header>
+  <header><h1>Bảng xếp hạng</h1><button id="theme" aria-pressed="false">Chế độ tối</button></header>
   <p class="hint status-line">Mô phỏng 2018–2024 · Chưa xác nhận chạy thật · T4/T5 chỉ nghiên cứu</p>
   <section id="rankings" aria-label="Bảng xếp hạng">
-    <div class="sheet-controls">
+    <div class="sheet-controls primary-filters">
       <label>Ngân sách<select id="sheet-budget"><option value="all">Tất cả ngân sách</option></select></label>
       <label>Gói tài khoản<select id="sheet-package"><option value="all">Tất cả gói</option><option value="10000">10K</option><option value="25000">25K</option><option value="50000">50K</option><option value="100000">100K</option><option value="200000">200K</option></select></label>
-      <label>Cách lọc gói<select id="sheet-package-mode"><option value="only">Chỉ dùng gói đã chọn</option><option value="contains">Có gói đã chọn trong kế hoạch</option></select></label>
       <label>Mức tốc độ / rủi ro<select id="sheet-speed"><option value="all">Tất cả mức</option><option value="without-research">Ẩn T4/T5 chỉ nghiên cứu</option><option value="research">Chỉ kế hoạch có T4/T5</option></select></label>
+      <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
+      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lời tuyệt đối cao nhất · trung vị 3 năm</option><option value="mean36">Lời bình quân cao nhất · 3 năm</option><option value="efficiency" selected>Hiệu quả vốn cao nhất · lãi giữa / vốn</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
+    </div>
+    <details id="advanced-filters"><summary>Bộ lọc khác</summary><div class="sheet-controls">
+      <label>Cách lọc gói<select id="sheet-package-mode"><option value="only">Chỉ dùng gói đã chọn</option><option value="contains">Có gói đã chọn trong kế hoạch</option></select></label>
       <label>Phạm vi so sánh<select id="sheet-comparison"><option value="all">Tất cả cách phối hợp đã đo</option><option value="matched">Đối chứng tốc độ: một gói, một vé đang thi, tái đầu tư 40%</option></select></label>
       <label>Cách thi vé<select id="sheet-opening"><option value="all">Tất cả cách thi</option><option value="0">Chỉ 1 vé đang thi tại một thời điểm</option><option value="1">Mở vé thứ hai khi vé trước tới vòng 2 / đã đậu</option><option value="2">Cho tối đa 2 vé thi cùng lúc</option></select></label>
-      <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
       <label>Chi phí khớp lệnh<select id="sheet-cost"><option value="1">Cơ sở</option><option value="1.5">Tăng 50%</option><option value="all">Cả hai mức</option></select></label>
-      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lời tuyệt đối cao nhất · trung vị 3 năm</option><option value="mean36">Lời bình quân cao nhất · 3 năm</option><option value="efficiency" selected>Hiệu quả vốn cao nhất · lãi giữa / vốn</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
       <label>Thứ tự các dòng<select id="sheet-order"><option value="group">Nhóm theo ngân sách và bảng giá</option><option value="global" selected>Xếp chung theo tiêu chí đã chọn</option></select></label>
       <label>Số phương án<select id="sheet-limit"><option value="all">Toàn bộ phương án cuối</option><option value="5">Hiện 5 dòng đầu mỗi nhóm</option><option value="1">Hiện 1 dòng đầu mỗi nhóm</option></select></label>
+    </div></details>
+    <div class="table-toolbar">
+      <div class="column-views" role="group" aria-label="Nhóm cột">
+        <button data-columns="overview" aria-pressed="true">Tổng quan</button>
+        <button data-columns="costs" aria-pressed="false">Phí &amp; cách thi</button>
+        <button data-columns="tickets" aria-pressed="false">Lịch sử vé</button>
+        <button data-columns="all" aria-pressed="false">Tất cả cột</button>
+      </div>
+      <label class="page-size-label">Dòng/trang<select id="sheet-page-size"><option value="10">10</option><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
     </div>
-    <p id="sheet-summary" class="hint" aria-live="polite"></p>
+    <div class="pager"><p id="sheet-summary" class="hint" aria-live="polite"></p><div><button data-page="prev" aria-label="Trang trước">← Trước</button> <span class="page-number"></span> <button data-page="next" aria-label="Trang sau">Sau →</button></div></div>
     <div class="sheet-scroll" tabindex="0" aria-label="Bảng tổng hợp nhiều ngân sách như bảng tính">
-      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng toàn bộ · <span id="ranked-count"></span> trường hợp</th><th>Hạng cùng ngân sách / giá / chi phí</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>TB vé mua</th><th>TB vé đậu</th><th>TB vé rớt</th><th>TB vé còn thi</th><th>Gặp ≥ 2 vé rớt liên tiếp</th><th>Từng mất tài khoản quỹ</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
+      <table id="budget-sheet" data-columns="overview"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th title="Hạng trên toàn bộ các phương án trước khi lọc">Hạng chung</th><th title="Hạng cùng ngân sách, bảng giá và chi phí trước khi lọc">Hạng nhóm</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>TB vé mua</th><th>TB vé đậu</th><th>TB vé rớt</th><th>TB vé còn thi</th><th>Gặp ≥ 2 vé rớt liên tiếp</th><th>Từng mất tài khoản quỹ</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
     </div>
+    <div class="pager bottom-pager"><span class="page-number hint"></span><div><button data-page="prev" aria-label="Trang trước ở cuối bảng">← Trước</button> <button data-page="next" aria-label="Trang sau ở cuối bảng">Sau →</button></div></div>
     <details id="table-help"><summary>Chú giải &amp; dữ liệu</summary>
       <p>Lãi giữa = trung vị; lãi bình quân = trung bình. Mặc định xếp theo lãi giữa / toàn bộ vốn ban đầu.</p>
-      <p>Hai cột hạng giữ nguyên khi lọc. Hạng cùng nhóm so cùng ngân sách, giá vé và chi phí.</p>
+      <p><span id="ranked-count"></span> trường hợp nguồn. Hai cột hạng giữ nguyên khi lọc. Hạng cùng nhóm so cùng ngân sách, giá vé và chi phí.</p>
       <p>TB vé = số vé trung bình trong 3 năm. Tỷ lệ hòa/lỗ ở cột chính tính sau 2 năm; thống kê chuỗi tính sau 3 năm.</p>
       <p>Một vé đang thi vẫn có thể thi lại hoặc giữ quỹ rồi thi tiếp. Vé mua sau ngày đầu dùng giá thường; phí tăng 50% là phí khớp lệnh.</p>
       <p>Giá lưu 26/11/2026 · 1 USD = 25.765,94 VND · Chưa trừ thuế và chi phí vận hành. <a id="data-index-link" href="#">Nguồn dữ liệu</a></p>
@@ -94,9 +154,9 @@
       <label>Vé mua thứ 2<select id="history-second"></select></label>
       <label>Vé mua thứ 3<select id="history-third"></select></label>
     </div>
-    <button id="history-reset">Bỏ lọc chuỗi</button>
+    <button id="history-reset">Bỏ lọc chuỗi</button> <button id="history-money" aria-pressed="false">Xem tiền nhóm</button>
     <p class="hint" id="history-filter-summary" aria-live="polite"></p>
-    <div class="scroll" tabindex="0" aria-label="Kết quả ba vé mua đầu tiên"><table id="history-table"><thead><tr><th>Vé 1</th><th>Vé 2</th><th>Vé 3</th><th>Số kịch bản</th><th>Tỷ lệ trên toàn bộ</th><th>Lãi giữa 3 năm của nhóm này</th><th>Hòa/lỗ 3 năm của nhóm này</th></tr></thead><tbody id="history-rows"></tbody></table></div>
+    <div class="scroll" tabindex="0" aria-label="Kết quả ba vé mua đầu tiên"><table id="history-table" data-money="false"><thead><tr><th>Vé 1</th><th>Vé 2</th><th>Vé 3</th><th>Số kịch bản</th><th>Tỷ lệ trên toàn bộ</th><th>Lãi giữa 3 năm của nhóm này</th><th>Hòa/lỗ 3 năm của nhóm này</th></tr></thead><tbody id="history-rows"></tbody></table></div>
 <p class="hint">Ba vé mua đầu, tính đến cuối kỳ. Vé mua tiếp vẫn tính vào lợi nhuận. Các dòng cộng 100% khi không lọc; đây là kết quả mô phỏng, không phải dự báo.</p>
   </dialog>
 </main>
@@ -110,6 +170,22 @@ const fmt = (v, digits = 0) => Number(v).toLocaleString("vi-VN", {
   minimumFractionDigits: digits,
   maximumFractionDigits: digits
 });
+function setCellValue(td, value) {
+  if (typeof value !== "string" || !value.includes(" VND / ")) {
+    td.textContent = value;
+    return;
+  }
+  const [vnd, usd] = value.split(" / ");
+  const v = document.createElement("span"),
+    u = document.createElement("span"),
+    sep = document.createElement("span");
+  v.className = u.className = "cell-money";
+  v.textContent = vnd;
+  u.textContent = usd;
+  sep.className = "sr-only";
+  sep.textContent = " / ";
+  td.append(v, sep, u);
+}
 const money = usd => fmt(usd * data.fx) + " VND / " + fmt(usd, 2) + " USD";
 const labels = {
   T2_SAFE_C00: "Thận trọng",
@@ -122,6 +198,7 @@ const labels = {
   T5_MAX_THROTTLE_YOLO: "Rất liều T5 · chỉ nghiên cứu"
 };
 const openings = ["Thi lần lượt, mỗi lần một vé", "Mở thêm khi vé trước tới vòng 2 hoặc đã đậu", "Cho tối đa hai vé thi cùng lúc"];
+let sheetPage = 1;
 const variant = index => data.variants[index];
 const describe = index => variant(index).capital_usd / 1000 + "K · " + labels[variant(index).schedule];
 function payout(row) {
@@ -200,7 +277,8 @@ for (const amount of data.protocol.budgets_m_vnd) {
   option.textContent = fmt(amount) + " triệu VND / " + fmt(amount * 1e6 / data.fx, 2) + " USD";
   el("sheet-budget").append(option);
 }
-function renderSheet() {
+function renderSheet(resetPage = true) {
+  if (resetPage) sheetPage = 1;
   const metric = el("sheet-metric").value;
   const score = (r, g) => metric === "efficiency" ? r.median36 / (g.budget * 1e6 / data.fx) : r[metric];
   const direction = ["loss24", "payout_capped_days"].includes(metric) ? 1 : -1;
@@ -233,7 +311,6 @@ function renderSheet() {
     entry.globalRank = globalRank;
   });
   const entries = [];
-  let countGroups = 0;
   for (const group of data.groups) {
     if (el("sheet-budget").value !== "all" && group.budget !== Number(el("sheet-budget").value)) continue;
     if (el("sheet-price").value !== "all" && group.sale !== (el("sheet-price").value === "sale")) continue;
@@ -254,14 +331,20 @@ function renderSheet() {
       return el("sheet-package-mode").value === "only" ? capitals.every(capital => capital === Number(packageValue)) : capitals.some(capital => capital === Number(packageValue));
     });
     if (!filtered.length) continue;
-    countGroups++;
     const limit = el("sheet-limit").value === "all" ? filtered.length : Number(el("sheet-limit").value);
     entries.push(...filtered.slice(0, limit));
   }
   if (el("sheet-order").value === "global") entries.sort(compare);else entries.sort((a, b) => a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.group.friction - b.group.friction || compare(a, b));
-  el("sheet-summary").textContent = fmt(entries.length) + " dòng · " + countGroups + " nhóm · hạng giữ nguyên khi lọc";
+  const pageSize = Number(el("sheet-page-size").value),
+    pages = Math.max(1, Math.ceil(entries.length / pageSize));
+  sheetPage = Math.min(Math.max(sheetPage, 1), pages);
+  const first = (sheetPage - 1) * pageSize,
+    pageEntries = entries.slice(first, first + pageSize);
+  el("sheet-summary").textContent = entries.length ? fmt(first + 1) + "–" + fmt(first + pageEntries.length) + " / " + fmt(entries.length) + " phương án" : "Không có phương án khớp bộ lọc.";
+  document.querySelectorAll(".page-number").forEach(e => e.textContent = "Trang " + sheetPage + " / " + pages);
+  document.querySelectorAll('[data-page="prev"]').forEach(e => e.disabled = sheetPage === 1);
+  document.querySelectorAll('[data-page="next"]').forEach(e => e.disabled = sheetPage === pages);
   el("sheet-package-mode").disabled = el("sheet-package").value === "all";
-  if (!entries.length) el("sheet-summary").textContent = "Không có phương án khớp bộ lọc.";
   const fragment = document.createDocumentFragment();
   let previous = "";
   for (const {
@@ -269,7 +352,7 @@ function renderSheet() {
     row,
     rank,
     globalRank
-  } of entries) {
+  } of pageEntries) {
     const tr = document.createElement("tr"),
       key = group.budget + ":" + group.sale + ":" + group.friction;
     tr.dataset.budget = group.budget;
@@ -282,9 +365,17 @@ function renderSheet() {
     previous = key;
     const plan = row.plan.length ? row.plan.map(describe).join(" → ") : "Giữ tiền, chưa mua vé";
     const workflow = row.plan.length ? openings[row.opening] + "; tái đầu tư " + fmt(row.reinvest * 100) + "%; " + (row.reserve ? "giữ lượt dự phòng" : "không giữ lượt riêng") : "Không mất phí, không có lãi mô phỏng";
+    let column = 0;
     for (const value of [money(group.budget * 1e6 / data.fx), group.sale ? "Black Friday" : "Giá thường", group.friction === 1 ? "Cơ sở" : "Tăng 50%", globalRank, rank, plan, workflow, money(row.initial_fees), money(row.initial_cash), money(row.median36), money(row.mean36), fmt(row.median36 / (group.budget * 1e6 / data.fx), 2) + " lần", fmt(row.loss24, 2) + "%", payout(row)]) {
       const td = document.createElement("td");
-      td.textContent = value;
+      setCellValue(td, value);
+      column++;
+      if (column === 6) {
+        const meta = document.createElement("small");
+        meta.className = "row-context";
+        meta.textContent = fmt(group.budget) + "tr VND · " + (group.sale ? "Sale" : "Thường") + " · phí " + (group.friction === 1 ? "cơ sở" : "+50%");
+        td.append(meta);
+      }
       tr.append(td);
     }
     const h = historyFor(group, row);
@@ -315,7 +406,28 @@ function renderSheet() {
   el("sheet-rows").replaceChildren(fragment);
   document.querySelector(".sheet-scroll").scrollLeft = 0;
 }
-["sheet-budget", "sheet-package", "sheet-package-mode", "sheet-speed", "sheet-comparison", "sheet-opening", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit"].forEach(id => el(id).addEventListener("change", renderSheet));
+["sheet-budget", "sheet-package", "sheet-package-mode", "sheet-speed", "sheet-comparison", "sheet-opening", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit", "sheet-page-size"].forEach(id => el(id).addEventListener("change", renderSheet));
+document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => {
+  sheetPage += button.dataset.page === "next" ? 1 : -1;
+  renderSheet(false);
+  el("sheet-summary").scrollIntoView({
+    block: "nearest"
+  });
+}));
+document.querySelectorAll("[data-columns]").forEach(button => {
+  if (button.tagName !== "BUTTON") return;
+  button.addEventListener("click", () => {
+    el("budget-sheet").dataset.columns = button.dataset.columns;
+    document.querySelectorAll(".column-views button").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+    document.querySelector(".sheet-scroll").scrollLeft = 0;
+  });
+});
+el("history-money").addEventListener("click", () => {
+  const show = el("history-table").dataset.money !== "true";
+  el("history-table").dataset.money = String(show);
+  el("history-money").setAttribute("aria-pressed", String(show));
+  el("history-money").textContent = show ? "Xem số kịch bản" : "Xem tiền nhóm";
+});
 const requestedPackage = new URLSearchParams(location.search).get("package");
 if (["10000", "25000", "50000", "100000", "200000"].includes(requestedPackage)) {
   el("sheet-package").value = requestedPackage;
