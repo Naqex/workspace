@@ -21,6 +21,18 @@
     a { color:var(--green); }
     button,select { font:inherit; background:var(--paper); color:var(--ink); border:1px solid var(--line); border-radius:5px; padding:10px 12px; min-height:44px; max-width:100%; }
     button { cursor:pointer; }
+    #rankings { width:min(1480px,calc(100vw - 34px)); position:relative; left:50%; transform:translateX(-50%); }
+    .sheet-controls { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:18px 0; }
+    .sheet-scroll { max-height:620px; overflow:auto; border:1px solid var(--line); }
+    #budget-sheet { min-width:2100px; }
+    #budget-sheet th { position:sticky; top:0; z-index:2; }
+    #budget-sheet th:first-child { left:0; z-index:3; }
+    #budget-sheet td:first-child { position:sticky; left:0; z-index:1; background:var(--paper); font-weight:650; min-width:160px; }
+    #budget-sheet td { min-width:130px; }
+    #budget-sheet td:nth-child(5),#budget-sheet td:nth-child(6) { min-width:250px; }
+    #budget-sheet tr.group-start td { border-top:2px solid var(--green); }
+    #budget-sheet tbody tr:hover td { background:var(--soft); }
+    @media(max-width:600px) { .sheet-controls { grid-template-columns:1fr 1fr; } }
     :focus-visible { outline:2px solid var(--green); outline-offset:3px; }
     .inputs { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:26px 0; }
     label { display:grid; gap:6px; min-width:0; font-size:14px; color:var(--muted); }
@@ -85,6 +97,24 @@
     <p class="note" id="stress"></p>
   </div>
   <section id="rankings">
+    <h2>Bảng tổng hợp mọi ngân sách và phương án</h2>
+    <p>Mỗi dòng là một phương án ở một mức vốn. Mặc định hiện tất cả ngân sách và cả hai bảng giá, theo chi phí khớp lệnh cơ sở.</p>
+    <div class="sheet-controls">
+      <label>Ngân sách<select id="sheet-budget"><option value="all">Tất cả ngân sách</option></select></label>
+      <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
+      <label>Chi phí khớp lệnh<select id="sheet-cost"><option value="1">Cơ sở</option><option value="1.5">Tăng 50%</option><option value="all">Cả hai mức</option></select></label>
+      <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lãi giữa · 3 năm cao nhất</option><option value="mean36">Lãi trung bình · 3 năm cao nhất</option><option value="efficiency">Lãi giữa / vốn cao nhất</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
+      <label>Thứ tự các dòng<select id="sheet-order"><option value="group">Nhóm theo ngân sách và bảng giá</option><option value="global">Xếp chung theo tiêu chí đã chọn</option></select></label>
+      <label>Số phương án<select id="sheet-limit"><option value="all">Toàn bộ phương án cuối</option><option value="5">Top 5 mỗi nhóm</option><option value="1">Top 1 mỗi nhóm</option></select></label>
+    </div>
+    <p id="sheet-summary" class="hint" aria-live="polite"></p>
+    <p class="hint">“Hạng trong nhóm” chỉ so cùng ngân sách, giá vé và chi phí. Xếp chung có thể ưu tiên vốn lớn; chọn “Lãi giữa / vốn” để so hiệu quả vốn. Cuộn ngang để xem đủ cột, bấm “Xem” để đọc workflow của một dòng.</p>
+    <div class="sheet-scroll" tabindex="0" aria-label="Bảng tổng hợp nhiều ngân sách như bảng tính">
+      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng trong nhóm</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
+    </div>
+    <p class="hint">Chỉ gồm các phương án cuối đã xác nhận trên 10.000 kịch bản, không phải toàn bộ 97.264 ô sàng lọc. Giá sale dùng bảng đã lưu, chưa xác minh checkout hiện tại. Kết quả là mô phỏng để học và so sánh.</p>
+  </section>
+  <section id="selected-rankings">
     <h2>Bảng xếp hạng theo ngân sách bạn chọn</h2>
     <div class="inputs">
       <label>Xếp hạng theo<select id="rank-sort"><option value="median36">Lãi ở kết quả giữa cao nhất · 3 năm</option><option value="mean36">Lãi trung bình cao nhất · 3 năm</option><option value="loss24">Tỷ lệ hòa/lỗ thấp nhất · 2 năm</option><option value="payout_capped_days">Mốc rút đầu sớm hơn</option></select></label>
@@ -141,6 +171,7 @@ const labels = {
 };
 const openings = ["Thi lần lượt, mỗi lần một vé", "Mở thêm khi vé trước tới vòng 2 hoặc đã đậu", "Cho tối đa hai vé thi cùng lúc"];
 let goal = "preferred";
+let inspectedRowId = null;
 let showAllRanks = false;
 for (const amount of data.protocol.budgets_m_vnd) {
   const option = document.createElement("option");
@@ -180,11 +211,11 @@ function appendStep(title, description) {
 function render() {
   const budget = Number(el("budget").value),
     group = groupFor(budget),
-    row = selected(group);
-  el("cost-state").hidden = group.friction===1;
+    row = group.rows.find(r => r.id === inspectedRowId) || selected(group);
+  el("cost-state").hidden = group.friction === 1;
   el("cost-state").textContent = "Bạn đang xem kịch bản chi phí khớp lệnh đã tăng 50%.";
   el("sale-state").hidden = !group.sale;
-  el("sale-state").textContent = "Giá sale lấy từ bảng ngày 26/11/2026, chưa xác nhận checkout hiện tại." + (row.initial_variants.length>1 ? " Rổ này giả định mọi vé mua ngày đầu đều được sale; chưa xác nhận giới hạn lượt ưu đãi." : "");
+  el("sale-state").textContent = "Giá sale lấy từ bảng ngày 26/11/2026, chưa xác nhận checkout hiện tại." + (row.initial_variants.length > 1 ? " Rổ này giả định mọi vé mua ngày đầu đều được sale; chưa xác nhận giới hạn lượt ưu đãi." : "");
   el("headline").textContent = row.plan.length ? "Mô hình bắt đầu với " + basket(row.initial_variants) : "Giữ tiền, chưa mua vé";
   el("cash").textContent = "Mua vé ban đầu: " + money(row.initial_fees) + ". Còn giữ lại: " + money(row.initial_cash) + ".";
   el("risk-label").textContent = openings[row.opening] + ". " + (row.reserve ? "Giữ một lượt phí thường cho vé kế tiếp khi mở rộng." : "Không giữ riêng một lượt thi lại khi mở rộng.");
@@ -238,15 +269,15 @@ function render() {
   el("ranking").replaceChildren();
   const metric = el("rank-sort").value;
   const ascending = ["loss24", "payout_capped_days"].includes(metric);
-  const ranked = [...group.rows].sort((a,b) => (ascending ? 1 : -1) * (a[metric]-b[metric]) || b.median36-a.median36 || a.id.localeCompare(b.id));
-  const visible = showAllRanks ? ranked : ranked.slice(0,5);
-  el("rank-summary").textContent = "Ngân sách " + money(budget*1e6/data.fx) + " · " + (group.sale ? "Black Friday" : "Giá thường") + ". Hiện " + visible.length + "/" + ranked.length + " phương án, từ hạng cao xuống thấp.";
+  const ranked = [...group.rows].sort((a, b) => (ascending ? 1 : -1) * (a[metric] - b[metric]) || b.median36 - a.median36 || a.id.localeCompare(b.id));
+  const visible = showAllRanks ? ranked : ranked.slice(0, 5);
+  el("rank-summary").textContent = "Ngân sách " + money(budget * 1e6 / data.fx) + " · " + (group.sale ? "Black Friday" : "Giá thường") + ". Hiện " + visible.length + "/" + ranked.length + " phương án, từ hạng cao xuống thấp.";
   el("rank-all").textContent = showAllRanks ? "Thu gọn về Top 5" : "Xem toàn bộ " + ranked.length + " thứ hạng";
-  el("rank-all").setAttribute("aria-expanded",String(showAllRanks));
-  for (const [index,candidate] of visible.entries()) {
+  el("rank-all").setAttribute("aria-expanded", String(showAllRanks));
+  for (const [index, candidate] of visible.entries()) {
     const tr = document.createElement("tr");
     const description = candidate.plan.length ? candidate.plan.map(describe).join(" + ") + "; " + openings[candidate.opening] + "; tái đầu tư " + fmt(candidate.reinvest * 100) + "%; " + (candidate.reserve ? "giữ lượt dự phòng" : "không giữ lượt riêng") : "Giữ tiền, chưa mua vé";
-    for (const value of [index+1, description, money(candidate.median36), money(candidate.mean36), fmt(candidate.loss24, 2) + "%", payout(candidate)]) {
+    for (const value of [index + 1, description, money(candidate.median36), money(candidate.mean36), fmt(candidate.loss24, 2) + "%", payout(candidate)]) {
       const td = document.createElement("td");
       td.textContent = value;
       tr.append(td);
@@ -256,17 +287,98 @@ function render() {
 }
 document.querySelectorAll("[data-goal]").forEach(button => button.addEventListener("click", () => {
   goal = button.dataset.goal;
+  inspectedRowId = null;
   document.querySelectorAll("[data-goal]").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
   render();
 }));
-["budget", "price", "friction", "rank-sort"].forEach(id => el(id).addEventListener("change", () => {showAllRanks=false; render();}));
-el("rank-all").addEventListener("click", () => {showAllRanks=!showAllRanks; render();});
+["budget", "price", "friction", "rank-sort"].forEach(id => el(id).addEventListener("change", () => {
+  showAllRanks = false;
+  inspectedRowId = null;
+  render();
+}));
+el("rank-all").addEventListener("click", () => {
+  showAllRanks = !showAllRanks;
+  render();
+});
 el("theme").addEventListener("click", () => {
   const dark = document.documentElement.dataset.theme === "light";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   el("theme").setAttribute("aria-pressed", String(dark));
   el("theme").textContent = dark ? "Chế độ sáng" : "Chế độ tối";
 });
+for (const amount of data.protocol.budgets_m_vnd) {
+  const option = document.createElement("option");
+  option.value = amount;
+  option.textContent = fmt(amount) + " triệu VND / " + fmt(amount * 1e6 / data.fx, 2) + " USD";
+  el("sheet-budget").append(option);
+}
+function renderSheet() {
+  const metric = el("sheet-metric").value;
+  const score = (r, g) => metric === "efficiency" ? r.median36 / (g.budget * 1e6 / data.fx) : r[metric];
+  const direction = ["loss24", "payout_capped_days"].includes(metric) ? 1 : -1;
+  const entries = [];
+  let countGroups = 0;
+  for (const group of data.groups) {
+    if (el("sheet-budget").value !== "all" && group.budget !== Number(el("sheet-budget").value)) continue;
+    if (el("sheet-price").value !== "all" && group.sale !== (el("sheet-price").value === "sale")) continue;
+    if (el("sheet-cost").value !== "all" && group.friction !== Number(el("sheet-cost").value)) continue;
+    countGroups++;
+    const ranked = [...group.rows].sort((a, b) => direction * (score(a, group) - score(b, group)) || b.median36 - a.median36 || a.id.localeCompare(b.id));
+    const limit = el("sheet-limit").value === "all" ? ranked.length : Number(el("sheet-limit").value);
+    ranked.slice(0, limit).forEach((row, i) => entries.push({
+      group,
+      row,
+      rank: i + 1
+    }));
+  }
+  if (el("sheet-order").value === "global") entries.sort((a, b) => direction * (score(a.row, a.group) - score(b.row, b.group)) || b.row.median36 - a.row.median36 || a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.row.id.localeCompare(b.row.id));else entries.sort((a, b) => a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.group.friction - b.group.friction || a.rank - b.rank);
+  el("sheet-summary").textContent = fmt(entries.length) + " dòng · " + new Set(entries.map(e => e.group.budget)).size + " mức ngân sách · " + countGroups + " nhóm giá/chi phí. " + (el("sheet-order").value === "global" ? "Đang xếp chung theo tiêu chí đã chọn." : "Mỗi nhóm ngân sách/giá/chi phí có thứ hạng riêng.");
+  const fragment = document.createDocumentFragment();
+  let previous = "";
+  for (const {
+    group,
+    row,
+    rank
+  } of entries) {
+    const tr = document.createElement("tr"),
+      key = group.budget + ":" + group.sale + ":" + group.friction;
+    tr.dataset.budget = group.budget;
+    tr.dataset.sale = String(group.sale);
+    tr.dataset.cost = group.friction;
+    tr.dataset.id = row.id;
+    tr.dataset.rank = rank;
+    if (key !== previous) tr.className = "group-start";
+    previous = key;
+    const plan = row.plan.length ? row.plan.map(describe).join(" → ") : "Giữ tiền, chưa mua vé";
+    const workflow = row.plan.length ? openings[row.opening] + "; tái đầu tư " + fmt(row.reinvest * 100) + "%; " + (row.reserve ? "giữ lượt dự phòng" : "không giữ lượt riêng") : "Không mất phí, không có lãi mô phỏng";
+    for (const value of [money(group.budget * 1e6 / data.fx), group.sale ? "Black Friday" : "Giá thường", group.friction === 1 ? "Cơ sở" : "Tăng 50%", rank, plan, workflow, money(row.initial_fees), money(row.initial_cash), money(row.median36), money(row.mean36), fmt(row.median36 / (group.budget * 1e6 / data.fx), 2) + " lần", fmt(row.loss24, 2) + "%", payout(row)]) {
+      const td = document.createElement("td");
+      td.textContent = value;
+      tr.append(td);
+    }
+    const td = document.createElement("td"),
+      button = document.createElement("button");
+    button.textContent = "Xem";
+    button.setAttribute("aria-label", "Xem phương án hạng " + rank + ", ngân sách " + group.budget + " triệu, " + (group.sale ? "Black Friday" : "giá thường"));
+    button.addEventListener("click", () => {
+      el("budget").value = String(group.budget);
+      el("price").value = group.sale ? "sale" : "regular";
+      el("friction").value = String(group.friction);
+      inspectedRowId = row.id;
+      render();
+      el("headline").scrollIntoView({
+        block: "start"
+      });
+    });
+    td.append(button);
+    tr.append(td);
+    fragment.append(tr);
+  }
+  el("sheet-rows").replaceChildren(fragment);
+  document.querySelector(".sheet-scroll").scrollLeft=0;
+}
+["sheet-budget", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit"].forEach(id => el(id).addEventListener("change", renderSheet));
+renderSheet();
 render();
 </script>
 </body>
