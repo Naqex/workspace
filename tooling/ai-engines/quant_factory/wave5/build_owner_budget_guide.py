@@ -5,11 +5,66 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 
 from quant_core.io_utils import atomic_write_text, sha256_file
 
 from quant_factory.wave5.owner_budget_inputs import OUT, RUNTIME
+
+
+def load_ticket_histories(results: dict, *, out: Path) -> dict | None:
+    path = RUNTIME / "owner-budget-sequences/results.json"
+    if not path.exists():
+        return None
+    history = json.loads(path.read_bytes())
+    if not history.get("complete"):
+        return None
+    protocol = history["protocol"]
+    if protocol["source_results_sha256"] != sha256_file(out / "results.json"):
+        raise ValueError("Ticket history/result version mismatch")
+    encoded = json.dumps(protocol, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    if hashlib.sha256(encoded.encode()).hexdigest() != history["protocol_sha256"]:
+        raise ValueError("Ticket history protocol drift")
+    if history["holdout_rows_analysed"] or history["order_send_count"]:
+        raise ValueError("Ticket history scope drift")
+    for name, digest in protocol["observer_source_sha256"].items():
+        if sha256_file(Path(__file__).with_name(name)) != digest:
+            raise ValueError("Ticket observer source drift")
+    expected = {(g["budget"], g["sale"], g["friction"], row["id"]): row for g in results["groups"] for row in g["rows"]}
+    found = {}
+    for gi, group in enumerate(history["groups"]):
+        if group["monetary_parity"] != "EXACT_ALL18":
+            raise ValueError("Ticket monetary parity missing")
+        if sha256_file(path.parent / "raw" / group["history_file"]) != group["history_sha256"]:
+            raise ValueError("Ticket history archive drift")
+        for ri, row in enumerate(group["rows"]):
+            key = group["budget"], group["sale"], group["friction"], row["id"]
+            if key not in expected or key in found or row["paths"] != 10000:
+                raise ValueError("Ticket history census drift")
+            if sum(p["count"] for p in row["patterns"]) != row["paths"]:
+                raise ValueError("Ticket pattern partition mismatch")
+            means = row["ticket_means"]
+            if any(not math.isfinite(v) or v < 0 for v in means.values()):
+                raise ValueError("Invalid ticket count")
+            if abs(means["bought"] - sum(means[x] for x in ("passed", "failed", "pending"))) > 1e-9:
+                raise ValueError("Ticket status partition mismatch")
+            if abs(means["bought"] - expected[key]["mean_tickets"]) > 1e-9:
+                raise ValueError("Ticket count differs from original")
+            if any(not math.isfinite(v) or not 0 <= v <= 100 for v in row["owner_pct"].values()):
+                raise ValueError("Invalid owner history percentage")
+            for p in row["patterns"]:
+                if p["count"] < 0 or abs(p["pct"] - p["count"] * 100 / row["paths"]) > 1e-9:
+                    raise ValueError("Invalid pattern percentage")
+            found[key] = {
+                **row,
+                "json_pointer": f"/groups/{gi}/rows/{ri}",
+                "raw_archive": str((path.parent / "raw" / group["history_file"]).resolve()),
+                "raw_sha256": group["history_sha256"],
+            }
+    if found.keys() != expected.keys():
+        raise ValueError("Incomplete ticket history census")
+    return {f"{b:g}:{str(s).lower()}:{f:g}:{ident}": row for (b, s, f, ident), row in found.items()}
 
 
 def write_index(results: dict, *, out: Path) -> None:
@@ -40,6 +95,15 @@ def write_index(results: dict, *, out: Path) -> None:
                 "raw_archive": str(archive.resolve()),
                 "raw_member": row["id"],
             }
+            history = (results.get("ticket_histories") or {}).get(key)
+            if history:
+                records[key]["ticket_history"] = {
+                    "results_path": str((RUNTIME / "owner-budget-sequences/results.json").resolve()),
+                    "json_pointer": history["json_pointer"],
+                    "raw_archive": history["raw_archive"],
+                    "raw_sha256": history["raw_sha256"],
+                    "raw_member": row["id"],
+                }
     sources = [
         out / name for name in ("results.json", "protocol.json", "inputs.json", "account_tapes.npz.zst", "REPORT.md")
     ]
@@ -49,6 +113,14 @@ def write_index(results: dict, *, out: Path) -> None:
         RUNTIME / "pareto/mc_spectrum_summary.json",
         RUNTIME.parent / "offensive4/ai/prospective_shadow_ledger.json",
     ]
+    if results.get("ticket_histories"):
+        sources += [
+            RUNTIME / "owner-budget-sequences/results.json",
+            RUNTIME / "owner-budget-sequences/protocol.json",
+            RUNTIME / "owner-budget-sequences/validation.json",
+            RUNTIME / "owner-budget-sequences/ui-validation.json",
+            RUNTIME / "owner-budget-sequences/verifier/adversarial-receipt.json",
+        ]
     sources += [
         out / "validation.json",
         out / "playwright.json",
@@ -118,6 +190,21 @@ def write_index(results: dict, *, out: Path) -> None:
             "## Cách chọn để kiểm chứng tiếp",
             "",
             "[Giải thích thứ hạng, bằng chứng rủi ro T4 và đối chứng 10K sale](PROFILE-GUIDANCE.md).",
+            "",
+        ]
+    if results.get("ticket_histories"):
+        lines += [
+            "## Chuỗi vé đậu/rớt",
+            "",
+            "[Thống kê chuỗi](../owner-budget-sequences/results.json) và "
+            "[quy tắc ghi nhận](../owner-budget-sequences/protocol.json). "
+            "Mỗi case trong index.json có ticket_history trỏ tới đúng dòng và archive gốc. "
+            "Vé xếp theo thứ tự mua; vé chưa xong không tính là rớt. "
+            "Các nhóm ba vé đầu là phân rã kết quả cuối36tháng, không phải tín hiệu dự báo.",
+            "",
+            "[Kiểm tra lần bổ sung chuỗi](../owner-budget-sequences/validation.json) · "
+            "[QA chuỗi trên trình duyệt](../owner-budget-sequences/ui-validation.json) · "
+            "[Kiểm toán độc lập chuỗi](../owner-budget-sequences/verifier/adversarial-receipt.json).",
             "",
         ]
     atomic_write_text(out / "INDEX.md", "\n".join(lines))
@@ -246,6 +333,19 @@ def write_report(results: dict, *, out: Path | None = None) -> None:
                 f"{money(other['median36'])} | {other['loss24']:.2f}% | {status} |"
             )
         lines.append("")
+    if results.get("ticket_histories"):
+        lines += [
+            "## Lịch sử thi tiếp và thi lại",
+            "",
+            "Các trường hợp đã được chạy lại đúng đường thị trường cũ chỉ để ghi nhận từng vé; "
+            "cả18 cột số liệu gốc khớp tuyệt đối. Không đổi tín hiệu/risk, không chạy optimizer mới.",
+            "Vé xếp theo thứ tự mua, không phải thứ tự kết thúc. Vé đang thi cuối kỳ là chưa có kết quả, "
+            "không tính là rớt. Vé từng đậu rồi mất quỹ vẫn là vé đã đậu; mất quỹ tính riêng.",
+            "[Nguồn thống kê](../owner-budget-sequences/results.json) · "
+            "[Protocol](../owner-budget-sequences/protocol.json). "
+            "Bấm Xem chuỗi trên trang để lọc kết quả từng vé trong ba vé mua đầu tiên.",
+            "",
+        ]
     atomic_write_text(out / "REPORT.md", "\n".join(lines))
 
 
@@ -288,6 +388,7 @@ def build(*, source: Path | None = None) -> Path:
     results["ranked_count"] = sum(len(g["rows"]) for g in results["groups"])
     results["screened_count"] = sum(g["screened"] for g in results["groups"])
     results["data_index_href"] = "../" + out.name + "/INDEX.md"
+    results["ticket_histories"] = load_ticket_histories(results, out=out)
     shadow = json.loads((RUNTIME.parent / "offensive4/ai/prospective_shadow_ledger.json").read_bytes())
     summary = shadow.get("summary", {})
     results["readiness"] = {

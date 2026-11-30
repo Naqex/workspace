@@ -32,6 +32,10 @@
     #budget-sheet td:nth-child(6),#budget-sheet td:nth-child(7) { min-width:250px; }
     #budget-sheet tr.group-start td { border-top:2px solid var(--green); }
     #budget-sheet tbody tr:hover td { background:var(--soft); }
+    @media(min-width:900px) {
+      #budget-sheet th:last-child { right:0; z-index:3; }
+      #budget-sheet td:last-child { position:sticky; right:0; z-index:1; background:var(--paper); }
+    }
     @media(max-width:600px) { .sheet-controls { grid-template-columns:1fr 1fr; } }
     :focus-visible { outline:2px solid var(--green); outline-offset:3px; }
     .inputs { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin:26px 0; }
@@ -62,6 +66,18 @@
     td small { display:block; }
     .note { padding:13px 0 13px 15px; border-left:3px solid #a77830; color:var(--muted); font-size:14px; }
     .foot { font-size:14px; color:var(--muted); margin-top:36px; }
+    .ticket-pass { color:#17613e; background:#e4f3e9; }
+    .ticket-fail { color:#982c31; background:#fbe7e8; }
+    .ticket-pending { color:#765009; background:#fff1d2; }
+    :root[data-theme=dark] .ticket-pass { color:#b0eac8; background:#173d2b; }
+    :root[data-theme=dark] .ticket-fail { color:#ffc4c7; background:#51292c; }
+    :root[data-theme=dark] .ticket-pending { color:#ffe1a3; background:#493b20; }
+    .ticket-token { display:inline-block; padding:3px 8px; border-radius:4px; font-size:14px; white-space:nowrap; }
+    .history-filters { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin:18px 0; }
+    #history-table { min-width:850px; }
+    #history-two-fail,#history-fail-after-pass { color:#982c31; }
+    :root[data-theme=dark] #history-two-fail,:root[data-theme=dark] #history-fail-after-pass { color:#ffc4c7; }
+    @media(max-width:600px) { .history-filters { grid-template-columns:1fr; } }
     @media(max-width:600px) { main { padding:16px 17px 40px; } .inputs { grid-template-columns:1fr; } .metrics { gap:16px; } .metrics strong { font-size:20px; } header p { max-width:22ch; } .choice button { flex:1 1 130px; } }
   </style>
 </head>
@@ -122,8 +138,9 @@
     <p id="sheet-matched-note" class="hint" hidden></p>
     <p class="hint">Hai cột hạng được tính trên bảng đầy đủ trước khi lọc. Lọc gói, ngân sách, giá, chi phí hoặc cách thi chỉ ẩn dòng; không đổi hạng. Đổi tiêu chí mới đổi hạng. Hạng toàn bộ so cả các giả định giá/chi phí khác nhau; hạng cùng nhóm giúp so trong cùng điều kiện. Cuộn ngang để xem đủ cột.</p>
     <div class="sheet-scroll" tabindex="0" aria-label="Bảng tổng hợp nhiều ngân sách như bảng tính">
-      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng toàn bộ · <span id="ranked-count"></span> trường hợp</th><th>Hạng cùng ngân sách / giá / chi phí</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
+      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng toàn bộ · <span id="ranked-count"></span> trường hợp</th><th>Hạng cùng ngân sách / giá / chi phí</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>TB vé mua</th><th>TB vé đậu</th><th>TB vé rớt</th><th>TB vé còn thi</th><th>Gặp ≥ 2 vé rớt liên tiếp</th><th>Từng mất tài khoản quỹ</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
     </div>
+    <p class="hint">Các cột “TB vé” là số vé trung bình trong một kịch bản 3 năm, không phải tỷ lệ đậu từng vé. “Gặp ≥ 2 vé rớt liên tiếp” và “Từng mất tài khoản quỹ” là tỷ lệ trên 10.000 kịch bản của chính phương án đó. Bấm “Xem chuỗi” để tách từng kết quả. <a href="#ticket-history">Tới phần chuỗi đang xem</a>.</p>
     <details id="ranking-method">
       <summary>Tiêu chí xếp hạng có nghĩa gì?</summary>
       <p>Đây là xếp theo một chỉ số, chưa phải điểm tổng hợp được kiểm định để chọn phương án tốt nhất. Không cộng điểm lợi nhuận và an toàn bằng trọng số tự đặt.</p>
@@ -149,6 +166,29 @@
     <div class="scroll" tabindex="0" aria-label="Bảng so sánh các phương án đã kiểm tra lại"><table><thead><tr><th>Hạng</th><th>Phương án</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th></tr></thead><tbody id="ranking"></tbody></table></div>
     <button id="rank-all" aria-expanded="false">Xem toàn bộ thứ hạng</button>
     <p class="hint">Chỉ xếp các phương án cuối đã kiểm tra trên 10.000 kịch bản, trong cùng ngân sách, bảng giá và chi phí. Đây là thứ hạng mô phỏng.</p>
+  </section>
+  <section id="ticket-history" hidden>
+    <h2>Đậu rồi thi tiếp, hoặc rớt nhiều lần thì sao?</h2>
+    <p id="history-case"></p>
+    <p><span class="ticket-token ticket-pass">Đậu cả hai vòng</span> <span class="ticket-token ticket-fail">Rớt / dừng vé</span> <span class="ticket-token ticket-pending">Chưa thi xong</span></p>
+    <p class="hint">Vé 1, 2, 3 được xếp theo thứ tự mua, không phải thứ tự biết kết quả. Khi thi song song, vé mua sau có thể đậu trước. Vé đã đậu nhưng mất quỹ sau đó vẫn được tính là từng đậu; mất quỹ được thống kê riêng.</p>
+    <div class="metrics">
+      <p><strong id="history-ever-pass"></strong><small>Kịch bản từng có ít nhất một vé đậu</small></p>
+      <p><strong id="history-two-fail"></strong><small>Kịch bản gặp ít nhất hai vé rớt liên tiếp theo thứ tự mua</small></p>
+      <p><strong id="history-recovery"></strong><small>Kịch bản có vé mua trước rớt, vé mua sau đậu</small></p>
+      <p><strong id="history-fail-after-pass"></strong><small>Kịch bản có vé mua trước đậu, vé mua sau rớt</small></p>
+    </div>
+    <p class="hint">“Từng có vé đậu” tính cả nhiều lần thi lại trong 3 năm, không phải tỷ lệ đậu của một vé hay tỷ lệ chắc chắn nhận được tiền.</p>
+    <p id="history-totals"></p>
+    <div class="history-filters">
+      <label>Vé mua thứ 1<select id="history-first"></select></label>
+      <label>Vé mua thứ 2<select id="history-second"></select></label>
+      <label>Vé mua thứ 3<select id="history-third"></select></label>
+    </div>
+    <button id="history-reset">Bỏ lọc chuỗi</button>
+    <p class="hint" id="history-filter-summary" aria-live="polite"></p>
+    <div class="scroll" tabindex="0" aria-label="Kết quả ba vé mua đầu tiên"><table id="history-table"><thead><tr><th>Vé 1</th><th>Vé 2</th><th>Vé 3</th><th>Số kịch bản</th><th>Tỷ lệ trên toàn bộ</th><th>Lãi giữa 3 năm của nhóm này</th><th>Hòa/lỗ 3 năm của nhóm này</th></tr></thead><tbody id="history-rows"></tbody></table></div>
+    <p class="hint">Mỗi dòng mô tả ba vé mua đầu tiên ở cuối kỳ 3 năm; vé mua tiếp vẫn được tính trong tổng số vé và dòng tiền. “Chưa mua” khác “Chưa thi xong”. Các tỷ lệ trong bảng cộng thành 100% khi không lọc. Bốn tỷ lệ phía trên có thể chồng nhau, không cộng thành 100%. Đây là phân rã kết quả đã mô phỏng, không phải điều kiện dự báo để chọn lệnh tương lai.</p>
   </section>
   <section>
     <h2>Trong mô phỏng, tiền đi qua những bước nào?</h2>
@@ -228,6 +268,71 @@ function selected(group) {
 function payout(row) {
   return row.payout_capped_days >= 729.9 ? "Chưa rõ trong 2 năm" : "Khoảng " + fmt(row.payout_capped_days / 30.44, 1) + " tháng";
 }
+const historyFor = (group, row) => data.ticket_histories?.[[group.budget, group.sale, group.friction, row.id].join(":")];
+const outcomeLabels = {
+  P: "Đậu",
+  F: "Rớt / dừng vé",
+  W: "Chưa thi xong",
+  "": "Chưa mua"
+};
+const outcomeClass = {
+  P: "ticket-pass",
+  F: "ticket-fail",
+  W: "ticket-pending"
+};
+let activeHistory = null;
+function renderHistoryPatterns() {
+  if (!activeHistory) return;
+  const selected = ["history-first", "history-second", "history-third"].map(id => el(id).value);
+  const patterns = activeHistory.patterns.filter(p => selected.every((s, i) => s === "all" || (p.code[i] || "") === s));
+  const count = patterns.reduce((n, p) => n + p.count, 0);
+  el("history-filter-summary").textContent = fmt(count) + " / " + fmt(activeHistory.paths) + " kịch bản khớp bộ lọc (" + fmt(count * 100 / activeHistory.paths, 2) + "%). Tỷ lệ mỗi dòng vẫn chia cho toàn bộ " + fmt(activeHistory.paths) + " kịch bản, không đổi mẫu số khi lọc.";
+  const fragment = document.createDocumentFragment();
+  for (const p of patterns) {
+    const tr = document.createElement("tr");
+    tr.dataset.pattern = p.code;
+    for (let i = 0; i < 3; i++) {
+      const token = p.code[i] || "",
+        td = document.createElement("td"),
+        span = document.createElement("span");
+      span.textContent = outcomeLabels[token];
+      span.className = "ticket-token " + (outcomeClass[token] || "");
+      td.append(span);
+      tr.append(td);
+    }
+    for (const value of [fmt(p.count), fmt(p.pct, 2) + "%", money(p.median36), fmt(p.loss36, 2) + "%"]) {
+      const td = document.createElement("td");
+      td.textContent = value;
+      tr.append(td);
+    }
+    fragment.append(tr);
+  }
+  el("history-rows").replaceChildren(fragment);
+  if (!patterns.length) el("history-filter-summary").textContent = "Không có kịch bản nào khớp ba kết quả đã chọn trong lần mô phỏng này. Không suy ra rằng chuỗi này không thể xảy ra ngoài thực tế.";
+}
+function renderHistory(group, row) {
+  activeHistory = historyFor(group, row);
+  el("ticket-history").hidden = !activeHistory;
+  if (!activeHistory) return;
+  el("history-case").textContent = "Ngân sách " + money(group.budget * 1e6 / data.fx) + " · " + (group.sale ? "Black Friday ngày đầu" : "Giá thường") + " · " + (row.plan.map(describe).join(" → ") || "Giữ tiền") + " · " + openings[row.opening] + " · tái đầu tư " + fmt(row.reinvest * 100) + "% · chi phí " + (group.friction === 1 ? "cơ sở" : "tăng 50%") + (row.research_only ? " · CHỈ NGHIÊN CỨU" : "");
+  for (const [id, key] of [["history-ever-pass", "ever_passed"], ["history-two-fail", "two_consecutive_failures"], ["history-recovery", "passed_after_fail"], ["history-fail-after-pass", "failed_after_pass"]]) el(id).textContent = fmt(activeHistory.owner_pct[key], 2) + "%";
+  const t = activeHistory.ticket_means;
+  el("history-totals").textContent = "Trung bình mỗi kịch bản 3 năm: mua " + fmt(t.bought, 2) + " vé = " + fmt(t.passed, 2) + " vé đã đậu + " + fmt(t.failed, 2) + " vé rớt + " + fmt(t.pending, 2) + " vé còn thi (làm tròn khi hiển thị). Trong các vé đã đậu, trung bình " + fmt(t.funded_lost, 2) + " tài khoản bị mất sau đó. Tỷ lệ kịch bản từng mất ít nhất một tài khoản quỹ: " + fmt(activeHistory.owner_pct.lost_funded,2) + "%. Đậu một vé không bảo đảm giữ quỹ mãi.";
+  renderHistoryPatterns();
+}
+for (const id of ["history-first", "history-second", "history-third"]) {
+  for (const [value, label] of [["all", "Tất cả"], ["P", "Đậu cả hai vòng"], ["F", "Rớt / dừng vé"], ["W", "Chưa thi xong"], ["", "Chưa mua"]]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    el(id).append(option);
+  }
+  el(id).addEventListener("change", renderHistoryPatterns);
+}
+el("history-reset").addEventListener("click",()=>{
+  for(const id of ["history-first","history-second","history-third"])el(id).value="all";
+  renderHistoryPatterns();
+});
 function appendStep(title, description) {
   const li = document.createElement("li"),
     strong = document.createElement("strong"),
@@ -241,6 +346,7 @@ function render() {
   const budget = Number(el("budget").value),
     group = groupFor(budget),
     row = group.rows.find(r => r.id === inspectedRowId) || selected(group);
+  renderHistory(group, row);
   el("cost-state").hidden = group.friction === 1;
   el("cost-state").textContent = "Bạn đang xem kịch bản chi phí khớp lệnh đã tăng 50%.";
   el("sale-state").hidden = !group.sale;
@@ -436,6 +542,16 @@ function renderSheet() {
       td.textContent = value;
       tr.append(td);
     }
+    const h = historyFor(group, row);
+    const historyCells = h ? [[fmt(h.ticket_means.bought, 2), ""], [fmt(h.ticket_means.passed, 2), "ticket-pass"], [fmt(h.ticket_means.failed, 2), "ticket-fail"], [fmt(h.ticket_means.pending, 2), "ticket-pending"], [fmt(h.owner_pct.two_consecutive_failures, 2) + "%", "ticket-fail"], [fmt(h.owner_pct.lost_funded, 2) + "%", "ticket-fail"]] : Array.from({
+      length: 6
+    }, () => ["Chưa có thống kê", ""]);
+    for (const [text, className] of historyCells) {
+      const cell = document.createElement("td");
+      cell.textContent = text;
+      cell.className = className;
+      tr.append(cell);
+    }
     const td = document.createElement("td"),
       button = document.createElement("button");
     button.textContent = "Xem";
@@ -451,6 +567,20 @@ function renderSheet() {
       });
     });
     td.append(button);
+    const historyButton = document.createElement("button");
+    historyButton.textContent = "Xem chuỗi";
+    historyButton.disabled = !h;
+    historyButton.addEventListener("click", () => {
+      el("budget").value = String(group.budget);
+      el("price").value = group.sale ? "sale" : "regular";
+      el("friction").value = String(group.friction);
+      inspectedRowId = row.id;
+      render();
+      el("ticket-history").scrollIntoView({
+        block: "start"
+      });
+    });
+    td.append(historyButton);
     tr.append(td);
     fragment.append(tr);
   }
@@ -464,7 +594,7 @@ if (["10000", "25000", "50000", "100000", "200000"].includes(requestedPackage)) 
 }
 const requestedOpening = new URLSearchParams(location.search).get("opening");
 if (["0", "1", "2"].includes(requestedOpening)) el("sheet-opening").value = requestedOpening;
-for (const sid of ["T1_ULTRA_SAFE", "T2_SAFE_C00", "C00", "T3_BALANCED_EV", "C10_NEWS_ON", "BELLMAN_DP_6TIER", "T4_TURBO_FAST", "T5_MAX_THROTTLE_YOLO"].filter(sid=>data.protocol.schedules.includes(sid))) {
+for (const sid of ["T1_ULTRA_SAFE", "T2_SAFE_C00", "C00", "T3_BALANCED_EV", "C10_NEWS_ON", "BELLMAN_DP_6TIER", "T4_TURBO_FAST", "T5_MAX_THROTTLE_YOLO"].filter(sid => data.protocol.schedules.includes(sid))) {
   const option = document.createElement("option");
   option.value = sid;
   option.textContent = labels[sid];
