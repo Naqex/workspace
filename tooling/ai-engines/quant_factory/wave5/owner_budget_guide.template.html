@@ -103,6 +103,7 @@
       <label>Ngân sách<select id="sheet-budget"><option value="all">Tất cả ngân sách</option></select></label>
       <label>Gói tài khoản<select id="sheet-package"><option value="all">Tất cả gói</option><option value="10000">10K</option><option value="25000">25K</option><option value="50000">50K</option><option value="100000">100K</option><option value="200000">200K</option></select></label>
       <label>Cách lọc gói<select id="sheet-package-mode"><option value="only">Chỉ dùng gói đã chọn</option><option value="contains">Có gói đã chọn trong kế hoạch</option></select></label>
+      <label>Cách thi vé<select id="sheet-opening"><option value="all">Tất cả cách thi</option><option value="0">Chỉ 1 vé đang thi tại một thời điểm</option><option value="1">Mở vé thứ hai khi vé trước tới vòng 2 / đã đậu</option><option value="2">Cho tối đa 2 vé thi cùng lúc</option></select></label>
       <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
       <label>Chi phí khớp lệnh<select id="sheet-cost"><option value="1">Cơ sở</option><option value="1.5">Tăng 50%</option><option value="all">Cả hai mức</option></select></label>
       <label>Tiêu chí thứ hạng<select id="sheet-metric"><option value="median36">Lãi giữa · 3 năm cao nhất</option><option value="mean36">Lãi trung bình · 3 năm cao nhất</option><option value="efficiency" selected>Lãi giữa / vốn cao nhất</option><option value="loss24">Hòa/lỗ · 2 năm thấp nhất</option><option value="payout_capped_days">Rút đầu sớm hơn</option></select></label>
@@ -111,6 +112,7 @@
     </div>
     <p id="sheet-summary" class="hint" aria-live="polite"></p>
     <p id="sheet-package-note" class="hint" hidden></p>
+    <p id="sheet-opening-note" class="hint" hidden></p>
     <p class="hint">“Hạng trong nhóm” chỉ so cùng ngân sách, giá vé và chi phí. Xếp chung có thể ưu tiên vốn lớn; chọn “Lãi giữa / vốn” để so hiệu quả vốn. Cuộn ngang để xem đủ cột, bấm “Xem” để đọc workflow của một dòng.</p>
     <div class="sheet-scroll" tabindex="0" aria-label="Bảng tổng hợp nhiều ngân sách như bảng tính">
       <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th id="sheet-rank-head">Hạng chung</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
@@ -327,6 +329,7 @@ function renderSheet() {
     if (el("sheet-cost").value !== "all" && group.friction !== Number(el("sheet-cost").value)) continue;
     const packageValue = el("sheet-package").value;
     const filtered = group.rows.filter(row => {
+      if (el("sheet-opening").value !== "all" && (!row.plan.length || row.opening !== Number(el("sheet-opening").value))) return false;
       if (packageValue === "all") return true;
       const capitals = row.plan.map(index => variant(index).capital_usd);
       if (!capitals.length) return false;
@@ -347,6 +350,8 @@ function renderSheet() {
   if (el("sheet-order").value === "global") entries.sort((a, b) => direction * (score(a.row, a.group) - score(b.row, b.group)) || b.row.median36 - a.row.median36 || a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.row.id.localeCompare(b.row.id));else entries.sort((a, b) => a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.group.friction - b.group.friction || a.rank - b.rank);
   el("sheet-summary").textContent = fmt(entries.length) + " dòng · " + new Set(entries.map(e => e.group.budget)).size + " mức ngân sách · " + countGroups + " nhóm giá/chi phí. " + (el("sheet-order").value === "global" ? "Đang xếp chung theo tiêu chí đã chọn." : "Mỗi nhóm ngân sách/giá/chi phí có thứ hạng riêng.");
   el("sheet-package-mode").disabled = el("sheet-package").value === "all";
+  el("sheet-opening-note").hidden = el("sheet-opening").value !== "0";
+  el("sheet-opening-note").textContent = "Chỉ có một vé đang thi. Nếu vé rớt, mô hình có thể mua vé thi lại khi còn tiền; nếu đậu, có thể giữ tài khoản quỹ và thi vé tiếp. Đây không phải giới hạn một tài khoản duy nhất mãi mãi, cũng không phải chỉ mua một vé rồi dừng.";
   el("sheet-package-note").hidden = el("sheet-package").value === "all";
   el("sheet-package-note").textContent = (el("sheet-package-mode").value === "only"
     ? "Chỉ hiện kế hoạch dùng gói " + fmt(Number(el("sheet-package").value)/1000) + "K ở mọi lần mua; có thể gồm nhiều vé hoặc nhiều cách đặt rủi ro cùng cỡ gói."
@@ -394,11 +399,13 @@ function renderSheet() {
   el("sheet-rows").replaceChildren(fragment);
   document.querySelector(".sheet-scroll").scrollLeft=0;
 }
-["sheet-budget", "sheet-package", "sheet-package-mode", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit"].forEach(id => el(id).addEventListener("change", renderSheet));
+["sheet-budget", "sheet-package", "sheet-package-mode", "sheet-opening", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit"].forEach(id => el(id).addEventListener("change", renderSheet));
 const requestedPackage = new URLSearchParams(location.search).get("package");
 if (["10000", "25000", "50000", "100000", "200000"].includes(requestedPackage)) {
   el("sheet-package").value = requestedPackage;
 }
+const requestedOpening = new URLSearchParams(location.search).get("opening");
+if (["0", "1", "2"].includes(requestedOpening)) el("sheet-opening").value = requestedOpening;
 renderSheet();
 render();
 </script>
