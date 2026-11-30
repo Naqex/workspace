@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from dataclasses import asdict
+from pathlib import Path
 
 import numpy as np
 import zstandard as zstd
@@ -55,10 +56,15 @@ CONTRACT_FIELDS = (
 )
 
 
-def prepare() -> dict:
+def prepare(*, schedules: tuple[str, ...] | None = None, out: Path | None = None) -> dict:
     """Read only explicit 2018..2024 sources; never invoke the remote orchestrator."""
     from quant_factory.wave5 import run_challenge_spectrum_5tiers as old
 
+    schedules = SCHEDULES if schedules is None else schedules
+    out = OUT if out is None else out
+    if not schedules or len(set(schedules)) != len(schedules):
+        raise ValueError("Schedules must be non-empty and unique")
+    out.mkdir(parents=True, exist_ok=True)
     analysis = build_analysis()  # Verify SSOT and price pins before using any numerical input.
     raw = json.loads((RUNTIME / "pareto/mc_spectrum_all_cases.json").read_bytes())
     frozen = old.load_frozen_tapes_direct()
@@ -86,10 +92,10 @@ def prepare() -> dict:
     for friction in (1.0, 1.5):
         base = guarded if friction == 1 else old.apply_cost_stress_to_tapes(guarded, friction)
         pre = old.prealign_days_for_tapes(days, base)
-        nets = np.zeros((3, 20, 6, len(days)))
+        nets = np.zeros((3, len(schedules) * len(CAPITALS), 6, len(days)))
         dds = np.zeros_like(nets)
         flags = np.zeros(nets.shape, dtype=np.int8)
-        for si, sid in enumerate(SCHEDULES):
+        for si, sid in enumerate(schedules):
             spec = specs[sid]
             if json.loads(json.dumps(asdict(spec))) != raw["schedules"][sid]:
                 raise ValueError(f"Schedule drift: {sid}")
@@ -147,7 +153,7 @@ def prepare() -> dict:
         tapes[f"flag_{friction}"] = flags
     buffer = io.BytesIO()
     np.savez(buffer, **tapes, contracts=np.array(contracts, dtype=float), policies=np.array(policies), dp=np.array(dp))
-    packed = OUT / "account_tapes.npz.zst"
+    packed = out / "account_tapes.npz.zst"
     packed.write_bytes(zstd.ZstdCompressor(level=3, threads=2).compress(buffer.getvalue()))
     manifest = {
         "schema": "wave5-owner-budget-inputs-v1",
@@ -163,20 +169,21 @@ def prepare() -> dict:
         "holdout_rows_analysed": 0,
         "order_send_count": 0,
     }
-    (OUT / "inputs.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (out / "inputs.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 
-def load_inputs() -> tuple[dict, dict]:
-    path = OUT / "inputs.json"
+def load_inputs(*, out: Path | None = None) -> tuple[dict, dict]:
+    out = OUT if out is None else out
+    path = out / "inputs.json"
     if not path.exists():
-        prepare()
+        prepare(out=out)
     manifest = json.loads(path.read_bytes())
     if any(day >= "2025-01-01" or day < "2018-01-01" for day in manifest["days"]):
         raise ValueError("Development boundary violated")
     if manifest["sources"] != build_analysis()["sources"]:
         raise ValueError("Input provenance drift")
-    packed = OUT / "account_tapes.npz.zst"
+    packed = out / "account_tapes.npz.zst"
     if sha256_file(packed) != manifest["arrays_sha256"]:
         raise ValueError("Account tape digest mismatch")
     with np.load(io.BytesIO(zstd.ZstdDecompressor().decompress(packed.read_bytes())), allow_pickle=False) as z:

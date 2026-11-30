@@ -99,10 +99,13 @@
   <section id="rankings">
     <h2>Bảng tổng hợp mọi ngân sách và phương án</h2>
     <p>Mỗi dòng là một phương án ở một mức vốn. Mặc định hiện tất cả ngân sách và cả hai bảng giá, xếp chung theo lãi giữa trên mỗi đồng vốn, từ cao xuống thấp; chi phí khớp lệnh cơ sở.</p>
+    <p class="hint" id="ranking-revision"></p>
     <div class="sheet-controls">
       <label>Ngân sách<select id="sheet-budget"><option value="all">Tất cả ngân sách</option></select></label>
       <label>Gói tài khoản<select id="sheet-package"><option value="all">Tất cả gói</option><option value="10000">10K</option><option value="25000">25K</option><option value="50000">50K</option><option value="100000">100K</option><option value="200000">200K</option></select></label>
       <label>Cách lọc gói<select id="sheet-package-mode"><option value="only">Chỉ dùng gói đã chọn</option><option value="contains">Có gói đã chọn trong kế hoạch</option></select></label>
+      <label>Mức tốc độ / rủi ro<select id="sheet-speed"><option value="all">Tất cả mức</option><option value="without-research">Ẩn T4/T5 chỉ nghiên cứu</option><option value="research">Chỉ kế hoạch có T4/T5</option></select></label>
+      <label>Phạm vi so sánh<select id="sheet-comparison"><option value="all">Tất cả cách phối hợp đã đo</option><option value="matched">Đối chứng tốc độ: một gói, một vé đang thi, tái đầu tư 40%</option></select></label>
       <label>Cách thi vé<select id="sheet-opening"><option value="all">Tất cả cách thi</option><option value="0">Chỉ 1 vé đang thi tại một thời điểm</option><option value="1">Mở vé thứ hai khi vé trước tới vòng 2 / đã đậu</option><option value="2">Cho tối đa 2 vé thi cùng lúc</option></select></label>
       <label>Giá vé<select id="sheet-price"><option value="all">Giá thường + Black Friday</option><option value="regular">Chỉ giá thường</option><option value="sale">Chỉ Black Friday</option></select></label>
       <label>Chi phí khớp lệnh<select id="sheet-cost"><option value="1">Cơ sở</option><option value="1.5">Tăng 50%</option><option value="all">Cả hai mức</option></select></label>
@@ -110,12 +113,16 @@
       <label>Thứ tự các dòng<select id="sheet-order"><option value="group">Nhóm theo ngân sách và bảng giá</option><option value="global" selected>Xếp chung theo tiêu chí đã chọn</option></select></label>
       <label>Số phương án<select id="sheet-limit"><option value="all">Toàn bộ phương án cuối</option><option value="5">Hiện 5 dòng đầu mỗi nhóm</option><option value="1">Hiện 1 dòng đầu mỗi nhóm</option></select></label>
     </div>
+    <p class="note">T4 “tăng tốc mạnh” và T5 “rất liều” chỉ để nghiên cứu, chưa được xác nhận cho giao dịch thực. Hạng cao không gỡ giới hạn này; đường vốn xấp xỉ có thể đánh giá thiếu rủi ro trong ngày. Các cấu hình này không được chọn tự động ở mục “Cân bằng lãi và rủi ro”.</p>
+    <details id="speed-definitions"><summary>Các mức tốc độ khác nhau thế nào?</summary><p>Các hệ số ban đầu bên dưới nhân mức rủi ro cơ sở của bot, không phải phần trăm tài khoản đem cược mỗi lệnh. Bot còn chịu trần tổng rủi ro, chặn lỗ và cơ chế giảm rủi ro theo từng cấu hình; chế độ tự điều chỉnh còn đổi mức theo tình trạng vốn.</p><div class="scroll"><table><thead><tr><th>Mức</th><th>Vòng 1</th><th>Vòng 2</th><th>Giữ quỹ</th><th>Giới hạn</th></tr></thead><tbody id="speed-definitions-rows"></tbody></table></div></details>
     <p id="sheet-summary" class="hint" aria-live="polite"></p>
     <p id="sheet-package-note" class="hint" hidden></p>
     <p id="sheet-opening-note" class="hint" hidden></p>
+    <p id="sheet-speed-note" class="hint" hidden></p>
+    <p id="sheet-matched-note" class="hint" hidden></p>
     <p class="hint">Hai cột hạng được tính trên bảng đầy đủ trước khi lọc. Lọc gói, ngân sách, giá, chi phí hoặc cách thi chỉ ẩn dòng; không đổi hạng. Đổi tiêu chí mới đổi hạng. Hạng toàn bộ so cả các giả định giá/chi phí khác nhau; hạng cùng nhóm giúp so trong cùng điều kiện. Cuộn ngang để xem đủ cột.</p>
     <div class="sheet-scroll" tabindex="0" aria-label="Bảng tổng hợp nhiều ngân sách như bảng tính">
-      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng toàn bộ · 776 trường hợp</th><th>Hạng cùng ngân sách / giá / chi phí</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
+      <table id="budget-sheet"><thead><tr><th>Ngân sách</th><th>Giá vé</th><th>Chi phí</th><th>Hạng toàn bộ · <span id="ranked-count"></span> trường hợp</th><th>Hạng cùng ngân sách / giá / chi phí</th><th>Gói và mức rủi ro trong kế hoạch</th><th>Cách mở vé / dùng tiền</th><th>Phí ngày đầu</th><th>Tiền giữ lại ngày đầu</th><th>Lãi giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Lãi giữa / vốn</th><th>Hòa/lỗ · 2 năm</th><th>Mốc rút đầu</th><th>Chi tiết</th></tr></thead><tbody id="sheet-rows"></tbody></table>
     </div>
     <details id="ranking-method">
       <summary>Tiêu chí xếp hạng có nghĩa gì?</summary>
@@ -126,10 +133,10 @@
         <li><strong>Hòa/lỗ:</strong> tỷ lệ kịch bản lãi ròng sau 24 tháng không lớn hơn 0. Thấp hơn đứng trước; đây là tỷ lệ mô phỏng, chưa phải xác suất tương lai được hiệu chỉnh.</li>
         <li><strong>Rút đầu:</strong> trung vị mốc rút đầu, gồm cả kịch bản chưa rút được và bị chặn tại 730 ngày. Thấp hơn đứng trước; mốc chặn không phải lịch nhận tiền.</li>
       </ul>
-      <p>Hạng toàn bộ lấy cả 776 trường hợp, gồm 36 trường hợp giữ tiền làm đối chứng và các giả định giá thường/sale, chi phí cơ sở/tăng 50%. Hạng cùng nhóm chỉ so trong cùng ngân sách, bảng giá và chi phí. Cùng giá trị gốc của chỉ số được cùng hạng; các cột phụ chỉ quyết định thứ tự hiển thị. Chênh lệch nhỏ chưa chứng minh khác biệt có ý nghĩa thống kê.</p>
+      <p>Hạng toàn bộ lấy cả <span class="ranked-count"></span> trường hợp, gồm 36 trường hợp giữ tiền làm đối chứng và các giả định giá thường/sale, chi phí cơ sở/tăng 50%. Hạng cùng nhóm chỉ so trong cùng ngân sách, bảng giá và chi phí. Cùng giá trị gốc của chỉ số được cùng hạng; các cột phụ chỉ quyết định thứ tự hiển thị. Chênh lệch nhỏ chưa chứng minh khác biệt có ý nghĩa thống kê.</p>
       <p>Lợi nhuận đã tính phí theo mô hình nhưng chưa trừ thuế và chi phí vận hành. Xếp lợi nhuận cao chưa tự bảo đảm an toàn; cần đọc cùng tỷ lệ hòa/lỗ, phần dự phòng và kết quả khi phí tăng. Các phương án được chọn từ dữ liệu 2018–2024 đã nghiên cứu, không phải dữ liệu thị trường mới độc lập; chưa xác nhận sẵn sàng mua vé.</p>
     </details>
-    <p class="hint">Chỉ gồm các phương án cuối đã xác nhận trên 10.000 kịch bản, không phải toàn bộ 97.264 ô sàng lọc. Giá sale dùng bảng đã lưu, chưa xác minh checkout hiện tại. Kết quả là mô phỏng để học và so sánh.</p>
+    <p class="hint">Chỉ gồm các phương án cuối đã xác nhận trên 10.000 kịch bản, không phải toàn bộ <span id="screened-count"></span> ô sàng lọc. Giá sale dùng bảng đã lưu, chưa xác minh checkout hiện tại. Kết quả là mô phỏng để học và so sánh.</p>
   </section>
   <section id="selected-rankings">
     <h2>Bảng xếp hạng theo ngân sách bạn chọn</h2>
@@ -159,9 +166,9 @@
     <summary>Xem cách tính và giới hạn</summary>
     <p id="scope"></p>
     <p>Chi phí ma sát gồm các khoản thực thi trong mô hình; tăng 50% không có nghĩa giá vé thi tăng 50%. Vé cùng bot dùng chung đường thị trường, nên có thể cùng thua.</p>
-    <p>“Cân bằng” là quy tắc lựa chọn của báo cáo: trong các phương án giữ ít nhất 90% mức lãi giữa tốt nhất, chọn phương án có tỷ lệ hòa/lỗ hai năm thấp nhất. Đây là giả định so sánh có thể xem xét lại, không phải ngưỡng bạn đã cam kết.</p>
+    <p>“Cân bằng” là quy tắc lựa chọn của báo cáo: trong các phương án giữ ít nhất 90% mức lãi giữa tốt nhất, chọn phương án có tỷ lệ hòa/lỗ hai năm thấp nhất; loại T4/T5 chỉ nghiên cứu khỏi lựa chọn này. Đây là giả định so sánh có thể xem xét lại, không phải ngưỡng bạn đã cam kết.</p>
     <p>Quét bước đầu trên 128 đường thị trường, lọc lại trên 1.024 đường khác, rồi kiểm tra các phương án cuối trên 10.000 đường dùng chung. Chọn từ cùng một kho dữ liệu đã nghiên cứu có thể làm kết quả lạc quan. Đổi hạt giống mô phỏng chỉ kiểm độ ổn định phép tính; không thay thế dữ liệu thị trường mới.</p>
-    <p>Phạm vi: năm cỡ gói × bốn cách đặt rủi ro đã có; kế hoạch một gói hoặc hai gói/cách đặt rủi ro khác nhau, ba cách mở vé, hai tỷ lệ tái đầu tư và hai cách giữ tiền dự phòng. Không phải mọi danh mục tùy ý. Kế hoạch hai gói phải đủ tiền mua trước khi có lợi nhuận. Mô hình giới hạn 12 tài khoản đang hoạt động; đây là giới hạn phép so sánh, không phải luật FTMO, và có thể hạn chế kế hoạch dùng nhiều gói nhỏ.</p>
+    <p>Phạm vi: năm cỡ gói × <span id="speed-count"></span> cách đặt rủi ro đã khóa; kế hoạch một gói hoặc hai gói/cách đặt rủi ro khác nhau, ba cách mở vé, hai tỷ lệ tái đầu tư và hai cách giữ tiền dự phòng. Giữ mọi phương án cũ; phần mới chỉ trộn gói trong cùng mức tốc độ hoặc trộn tốc độ trong cùng cỡ gói. Không phải mọi danh mục tùy ý. Kế hoạch hai gói phải đủ tiền mua trước khi có lợi nhuận. Mô hình giới hạn 12 tài khoản đang hoạt động; đây là giới hạn phép so sánh, không phải luật FTMO, và có thể hạn chế kế hoạch dùng nhiều gói nhỏ.</p>
     <p>Mô hình mới giữ nguyên tín hiệu, có thi lại, phí thường sau ngày đầu, giới hạn tổng quy mô và tăng quy mô theo điều kiện. Vé chạm ngưỡng dừng lỗ nội bộ sẽ dừng vĩnh viễn. Vì khác chính sách mua vé và dừng nội bộ, không ghép số liệu với bảng 972 trường hợp cũ.</p>
     <p>Các mốc thời gian quy đổi theo 252 ngày giao dịch/năm; tăng quy mô dùng mốc 84 ngày cho bốn tháng. PnL khi tăng quy mô được nhân theo quy mô mới; chưa xác minh khớp lệnh thực ở các tài khoản lớn. Chưa trừ thuế và chi phí vận hành như điện hoặc máy chủ.</p>
     <p>Giá Việt Nam lưu ngày 26/11/2026, cộng giả định phí thanh toán 2,5%; tỷ giá 25.765,94 VND/USD. Giá checkout hiện tại từng gói chưa được xác nhận. Kịch bản Black Friday chỉ giảm giá vé thực mua ngày đầu; chưa xác minh giới hạn số vé ưu đãi hay điều khoản kích hoạt cho từng đơn.</p>
@@ -184,7 +191,11 @@ const labels = {
   T2_SAFE_C00: "Thận trọng",
   T3_BALANCED_EV: "Cân bằng v1.03",
   BELLMAN_DP_6TIER: "Tự giảm rủi ro theo vốn",
-  C10_NEWS_ON: "Giữ quỹ: rủi ro cao hơn cơ sở 25%"
+  C10_NEWS_ON: "Giữ quỹ: rủi ro cao hơn cơ sở 25%",
+  C00: "Bình thường C00",
+  T1_ULTRA_SAFE: "Rất thận trọng T1",
+  T4_TURBO_FAST: "Tăng tốc mạnh T4 · chỉ nghiên cứu",
+  T5_MAX_THROTTLE_YOLO: "Rất liều T5 · chỉ nghiên cứu"
 };
 const openings = ["Thi lần lượt, mỗi lần một vé", "Mở thêm khi vé trước tới vòng 2 hoặc đã đậu", "Cho tối đa hai vé thi cùng lúc"];
 let goal = "preferred";
@@ -235,7 +246,7 @@ function render() {
   el("sale-state").textContent = "Giá sale lấy từ bảng ngày 26/11/2026, chưa xác nhận checkout hiện tại." + (row.initial_variants.length > 1 ? " Rổ này giả định mọi vé mua ngày đầu đều được sale; chưa xác nhận giới hạn lượt ưu đãi." : "");
   el("headline").textContent = row.plan.length ? "Mô hình bắt đầu với " + basket(row.initial_variants) : "Giữ tiền, chưa mua vé";
   el("cash").textContent = "Mua vé ban đầu: " + money(row.initial_fees) + ". Còn giữ lại: " + money(row.initial_cash) + ".";
-  el("risk-label").textContent = openings[row.opening] + ". " + (row.reserve ? "Giữ một lượt phí thường cho vé kế tiếp khi mở rộng." : "Không giữ riêng một lượt thi lại khi mở rộng.");
+  el("risk-label").textContent = (row.research_only ? "CHỈ NGHIÊN CỨU — chưa đủ điều kiện vận hành. " : "") + openings[row.opening] + ". " + (row.reserve ? "Giữ một lượt phí thường cho vé kế tiếp khi mở rộng." : "Không giữ riêng một lượt thi lại khi mở rộng.");
   el("profit").textContent = money(row.median36);
   el("mean").textContent = "Lãi trung bình các kịch bản: " + money(row.mean36) + ".";
   el("loss").textContent = fmt(row.loss24, 2) + "%";
@@ -282,7 +293,7 @@ function render() {
     block.append(title, text);
     el("budget-comparison").append(block);
   }
-  el("scope").textContent = fmt(group.screened) + " cấu hình được sàng lọc ở mức tiền/bảng giá/chi phí này; " + fmt(group.refined) + " cấu hình được lọc lại. Danh sách cuối được gộp từ cả hai mức chi phí, thêm phương án giữ tiền: " + fmt(group.confirmed) + " cấu hình, mỗi cấu hình kiểm tra trên 10.000 đường mô phỏng. Bảng xếp hạng phía trên đổi theo tiêu chí bạn chọn.";
+  el("scope").textContent = fmt(group.screened) + " cấu hình được sàng lọc ở mức tiền/bảng giá/chi phí này; " + fmt(group.refined) + " cấu hình của phần mở rộng được lọc lại (các kết quả cũ được bảo toàn). Danh sách cuối được gộp từ cả hai mức chi phí, thêm phương án giữ tiền: " + fmt(group.confirmed) + " cấu hình, mỗi cấu hình kiểm tra trên 10.000 đường mô phỏng. Bảng xếp hạng phía trên đổi theo tiêu chí bạn chọn.";
   el("ranking").replaceChildren();
   const metric = el("rank-sort").value;
   const ascending = ["loss24", "payout_capped_days"].includes(metric);
@@ -333,64 +344,80 @@ function renderSheet() {
   const metric = el("sheet-metric").value;
   const score = (r, g) => metric === "efficiency" ? r.median36 / (g.budget * 1e6 / data.fx) : r[metric];
   const direction = ["loss24", "payout_capped_days"].includes(metric) ? 1 : -1;
-  const compare = (a,b) => direction*(score(a.row,a.group)-score(b.row,b.group)) || b.row.median36-a.row.median36 || a.group.budget-b.group.budget || Number(a.group.sale)-Number(b.group.sale) || a.group.friction-b.group.friction || a.row.id.localeCompare(b.row.id);
+  const compare = (a, b) => direction * (score(a.row, a.group) - score(b.row, b.group)) || b.row.median36 - a.row.median36 || a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.group.friction - b.group.friction || a.row.id.localeCompare(b.row.id);
   const universe = [];
-  for(const group of data.groups) {
-    const ranked=group.rows.map(row=>({group,row})).sort(compare);
-    let rank=0, previousScore;
-    ranked.forEach((entry,index)=>{
-      const value=score(entry.row,group);
-      if(index===0 || value!==previousScore)rank=index+1;
-      previousScore=value;
-      universe.push({...entry,rank});
+  for (const group of data.groups) {
+    const ranked = group.rows.map(row => ({
+      group,
+      row
+    })).sort(compare);
+    let rank = 0,
+      previousScore;
+    ranked.forEach((entry, index) => {
+      const value = score(entry.row, group);
+      if (index === 0 || value !== previousScore) rank = index + 1;
+      previousScore = value;
+      universe.push({
+        ...entry,
+        rank
+      });
     });
   }
   universe.sort(compare);
-  let globalRank=0, previousGlobalScore;
-  universe.forEach((entry,index)=>{
-    const value=score(entry.row,entry.group);
-    if(index===0 || value!==previousGlobalScore)globalRank=index+1;
-    previousGlobalScore=value;
-    entry.globalRank=globalRank;
+  let globalRank = 0,
+    previousGlobalScore;
+  universe.forEach((entry, index) => {
+    const value = score(entry.row, entry.group);
+    if (index === 0 || value !== previousGlobalScore) globalRank = index + 1;
+    previousGlobalScore = value;
+    entry.globalRank = globalRank;
   });
-  const entries=[];
-  let countGroups=0;
+  const entries = [];
+  let countGroups = 0;
   for (const group of data.groups) {
     if (el("sheet-budget").value !== "all" && group.budget !== Number(el("sheet-budget").value)) continue;
     if (el("sheet-price").value !== "all" && group.sale !== (el("sheet-price").value === "sale")) continue;
     if (el("sheet-cost").value !== "all" && group.friction !== Number(el("sheet-cost").value)) continue;
     const packageValue = el("sheet-package").value;
     const filtered = universe.filter(entry => {
-      if(entry.group!==group)return false;
-      const row=entry.row;
+      if (entry.group !== group) return false;
+      const row = entry.row;
+      if (el("sheet-comparison").value === "matched" && (row.plan.length !== 1 || row.opening !== 0 || row.reinvest !== .4 || row.reserve)) return false;
+      const speed = el("sheet-speed").value;
+      if (speed === "without-research" && row.research_only) return false;
+      if (speed === "research" && !row.research_only) return false;
+      if (!["all", "without-research", "research"].includes(speed) && !row.plan.some(v => variant(v).schedule === speed)) return false;
       if (el("sheet-opening").value !== "all" && (!row.plan.length || row.opening !== Number(el("sheet-opening").value))) return false;
       if (packageValue === "all") return true;
       const capitals = row.plan.map(index => variant(index).capital_usd);
       if (!capitals.length) return false;
-      return el("sheet-package-mode").value === "only"
-        ? capitals.every(capital => capital === Number(packageValue))
-        : capitals.some(capital => capital === Number(packageValue));
+      return el("sheet-package-mode").value === "only" ? capitals.every(capital => capital === Number(packageValue)) : capitals.some(capital => capital === Number(packageValue));
     });
     if (!filtered.length) continue;
     countGroups++;
     const limit = el("sheet-limit").value === "all" ? filtered.length : Number(el("sheet-limit").value);
-    entries.push(...filtered.slice(0,limit));
+    entries.push(...filtered.slice(0, limit));
   }
-  if (el("sheet-order").value === "global") entries.sort(compare);
-  else entries.sort((a,b)=>a.group.budget-b.group.budget||Number(a.group.sale)-Number(b.group.sale)||a.group.friction-b.group.friction||compare(a,b));
-  el("sheet-summary").textContent = fmt(entries.length) + " dòng · " + new Set(entries.map(e => e.group.budget)).size + " mức ngân sách · " + countGroups + " nhóm giá/chi phí. " + (el("sheet-order").value === "global" ? "Xếp chung theo tiêu chí đã chọn; giữ hạng của bảng đầy đủ 776 trường hợp." : "Nhóm theo ngân sách/giá/chi phí; giữ cả hai hạng gốc.");
+  if (el("sheet-order").value === "global") entries.sort(compare);else entries.sort((a, b) => a.group.budget - b.group.budget || Number(a.group.sale) - Number(b.group.sale) || a.group.friction - b.group.friction || compare(a, b));
+  el("sheet-summary").textContent = fmt(entries.length) + " dòng · " + new Set(entries.map(e => e.group.budget)).size + " mức ngân sách · " + countGroups + " nhóm giá/chi phí. " + (el("sheet-order").value === "global" ? "Xếp chung theo tiêu chí đã chọn; giữ hạng của bảng đầy đủ " + data.ranked_count + " trường hợp." : "Nhóm theo ngân sách/giá/chi phí; giữ cả hai hạng gốc.");
   el("sheet-package-mode").disabled = el("sheet-package").value === "all";
+  el("sheet-matched-note").hidden = el("sheet-comparison").value !== "matched";
+  el("sheet-speed-note").hidden = ["all", "without-research", "research"].includes(el("sheet-speed").value) || el("sheet-comparison").value === "matched";
+  el("sheet-speed-note").textContent = "Hiện cả kế hoạch có trộn mức rủi ro đã chọn với mức khác. Chọn “Đối chứng tốc độ” để chỉ so một cấu hình rủi ro trong cùng điều kiện.";
+  el("sheet-matched-note").textContent = "Đối chứng chỉ đổi mức rủi ro: một cỡ gói và một cấu hình tốc độ, chỉ một vé đang thi, tái đầu tư 40%, không giữ riêng lượt dự phòng. Có thể thi lại và giữ tài khoản đã đậu rồi thi tiếp. Mỗi gói đủ tiền có đủ tám mức. Các bộ lọc khác vẫn áp dụng; hạng gốc không đổi.";
   el("sheet-opening-note").hidden = el("sheet-opening").value !== "0";
   el("sheet-opening-note").textContent = "Chỉ có một vé đang thi. Nếu vé rớt, mô hình có thể mua vé thi lại khi còn tiền; nếu đậu, có thể giữ tài khoản quỹ và thi vé tiếp. Đây không phải giới hạn một tài khoản duy nhất mãi mãi, cũng không phải chỉ mua một vé rồi dừng.";
   el("sheet-package-note").hidden = el("sheet-package").value === "all";
-  el("sheet-package-note").textContent = (el("sheet-package-mode").value === "only"
-    ? "Chỉ hiện kế hoạch dùng gói " + fmt(Number(el("sheet-package").value)/1000) + "K ở mọi lần mua; có thể gồm nhiều vé hoặc nhiều cách đặt rủi ro cùng cỡ gói."
-    : "Hiện mọi kế hoạch có gói " + fmt(Number(el("sheet-package").value)/1000) + "K, kể cả trộn gói khác. Lợi nhuận là của cả kế hoạch, không phải riêng phần gói này.")
-    + " Giữ nguyên hạng gốc trước khi lọc; chỉ gồm các phương án cuối đã đo.";
+  el("sheet-package-note").textContent = (el("sheet-package-mode").value === "only" ? "Chỉ hiện kế hoạch dùng gói " + fmt(Number(el("sheet-package").value) / 1000) + "K ở mọi lần mua; có thể gồm nhiều vé hoặc nhiều cách đặt rủi ro cùng cỡ gói." : "Hiện mọi kế hoạch có gói " + fmt(Number(el("sheet-package").value) / 1000) + "K, kể cả trộn gói khác. Lợi nhuận là của cả kế hoạch, không phải riêng phần gói này.") + " Giữ nguyên hạng gốc trước khi lọc; chỉ gồm các phương án cuối đã đo.";
   if (!entries.length) el("sheet-summary").textContent = "Không có phương án cuối đã đo khớp các bộ lọc này. Hãy đổi ngân sách, gói hoặc cách lọc; không suy ra kết quả cho trường hợp chưa đo.";
   const fragment = document.createDocumentFragment();
   let previous = "";
-  for (const {group,row,rank,globalRank} of entries) {
+  for (const {
+    group,
+    row,
+    rank,
+    globalRank
+  } of entries) {
     const tr = document.createElement("tr"),
       key = group.budget + ":" + group.sale + ":" + group.friction;
     tr.dataset.budget = group.budget;
@@ -427,15 +454,34 @@ function renderSheet() {
     fragment.append(tr);
   }
   el("sheet-rows").replaceChildren(fragment);
-  document.querySelector(".sheet-scroll").scrollLeft=0;
+  document.querySelector(".sheet-scroll").scrollLeft = 0;
 }
-["sheet-budget", "sheet-package", "sheet-package-mode", "sheet-opening", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit"].forEach(id => el(id).addEventListener("change", renderSheet));
+["sheet-budget", "sheet-package", "sheet-package-mode", "sheet-speed", "sheet-comparison", "sheet-opening", "sheet-price", "sheet-cost", "sheet-metric", "sheet-order", "sheet-limit"].forEach(id => el(id).addEventListener("change", renderSheet));
 const requestedPackage = new URLSearchParams(location.search).get("package");
 if (["10000", "25000", "50000", "100000", "200000"].includes(requestedPackage)) {
   el("sheet-package").value = requestedPackage;
 }
 const requestedOpening = new URLSearchParams(location.search).get("opening");
 if (["0", "1", "2"].includes(requestedOpening)) el("sheet-opening").value = requestedOpening;
+for (const sid of ["T1_ULTRA_SAFE", "T2_SAFE_C00", "C00", "T3_BALANCED_EV", "C10_NEWS_ON", "BELLMAN_DP_6TIER", "T4_TURBO_FAST", "T5_MAX_THROTTLE_YOLO"].filter(sid=>data.protocol.schedules.includes(sid))) {
+  const option = document.createElement("option");
+  option.value = sid;
+  option.textContent = labels[sid];
+  el("sheet-speed").append(option);
+  const profile = data.risk_profiles[sid],
+    tr = document.createElement("tr");
+  for (const value of [labels[sid], fmt(profile.p1, 2) + " lần", fmt(profile.p2, 2) + " lần", fmt(profile.funded, 2) + " lần", profile.research_only ? "Chỉ nghiên cứu; xấp xỉ rủi ro trong ngày" : "Cấu hình tham chiếu, chưa xác minh vận hành"]) {
+    const td = document.createElement("td");
+    td.textContent = value;
+    tr.append(td);
+  }
+  el("speed-definitions-rows").append(tr);
+}
+el("ranked-count").textContent = fmt(data.ranked_count);
+document.querySelectorAll(".ranked-count").forEach(e => e.textContent = fmt(data.ranked_count));
+el("screened-count").textContent = fmt(data.screened_count);
+el("speed-count").textContent = fmt(data.protocol.schedules.length);
+el("ranking-revision").textContent = "Bảng hiện có " + data.protocol.schedules.length + " mức rủi ro. Tăng tốc ở đây là tăng quy mô rủi ro theo từng vòng, không phải tạo thêm tín hiệu. Khi bổ sung mức mới, hạng được tính lại trên tập so sánh mới; thay bộ lọc không đổi hạng. Kết quả của các phương án cũ được bảo toàn.";
 renderSheet();
 render();
 </script>
