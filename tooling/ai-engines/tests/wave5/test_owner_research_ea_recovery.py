@@ -63,12 +63,16 @@ def require_recovery_contract(source: str) -> None:
         raise ValueError("Partial/corrupt/unbound journal can be accepted")
     if any(token not in save for token in ("FILE_COMMON", "FileFlush(fh)", "FileMove(tmp", "written !=")):
         raise ValueError("Journal promotion is not fail-closed")
+    if "existsError != ERR_FILE_NOT_EXIST" not in load:
+        raise ValueError("Explicit initialization must distinguish a missing journal from filesystem errors")
     if (
-        function(source, "IsDryRunFailClosed").strip()
-        != (
-            "{\n   // This research copy cannot be armed by changing a preset. "
-            "No grant/deployment is implied.\n   return true;\n}"
-        )
+        'StringReplace(diskPayload, "\\n", "\\r\\n")' not in save
+        or "written != (uint)StringLen(diskPayload)" not in save
+    ):
+        raise ValueError("TXT journal byte count must account for native CRLF conversion")
+    if function(source, "IsDryRunFailClosed").strip() != (
+        "{\n   // This research copy cannot be armed by changing a preset. "
+        "No grant/deployment is implied.\n   return true;\n}"
     ):
         raise ValueError("Research fork can be armed")
 
@@ -96,6 +100,8 @@ def test_recovery_wiring_rejects_timeout_reservation_and_checksum_mutations():
         source.replace("RegisterInFlightV103(it, actualRiskPct, 0, true);", "// reservation removed"),
         source.replace("InFlightChecksumV103(payload)", "0"),
         source.replace("ticket == 0 || !historyFound", "!historyFound"),
+        source.replace("existsError != ERR_FILE_NOT_EXIST", "existsError != 0"),
+        source.replace('StringReplace(diskPayload, "\\n", "\\r\\n");', "// newline conversion removed"),
     ):
         with pytest.raises(ValueError):
             require_recovery_contract(mutated)

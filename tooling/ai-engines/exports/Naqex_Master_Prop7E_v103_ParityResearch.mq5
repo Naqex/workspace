@@ -441,13 +441,17 @@ bool SaveInFlightJournalV103()
    string tmp = name + ".tmp";
    int fh = FileOpen(tmp, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_COMMON, 0, CP_UTF8);
    if(fh == INVALID_HANDLE) { g_inFlightJournalReady = false; return false; }
+   // TXT writing expands lone LF to CRLF. Count the actual ASCII disk payload;
+   // the checksum remains over the canonical LF payload reconstructed on load.
+   string diskPayload = payload;
+   StringReplace(diskPayload, "\n", "\r\n");
    ResetLastError();
-   uint written = FileWriteString(fh, payload);
+   uint written = FileWriteString(fh, diskPayload);
    FileFlush(fh);
    int writeError = GetLastError();
    FileClose(fh);
    // Every field is ASCII, so a successful write must include every byte before atomic promotion.
-   if(writeError != 0 || written != (uint)StringLen(payload) ||
+   if(writeError != 0 || written != (uint)StringLen(diskPayload) ||
       !FileMove(tmp, FILE_COMMON, name, FILE_COMMON | FILE_REWRITE))
    { g_inFlightJournalReady = false; return false; }
    return true;
@@ -472,7 +476,10 @@ bool LoadInFlightJournalV103()
    {
       // Missing/unreadable is not a verified empty ledger. Initialization requires explicit
       // research-only operator intent plus a connected, empty broker snapshot and no stale temp.
-      if(existsError != 0 || !InpResearchInitializeEmptyJournal || FileIsExist(name + ".tmp", FILE_COMMON) ||
+      // FileIsExist reports ERR_FILE_NOT_EXIST for a genuinely new journal.
+      // Other filesystem errors still cannot establish a verified empty state.
+      if((existsError != 0 && existsError != ERR_FILE_NOT_EXIST) ||
+         !InpResearchInitializeEmptyJournal || FileIsExist(name + ".tmp", FILE_COMMON) ||
          PositionsTotal() != 0 || OrdersTotal() != 0) return false;
       g_inFlightJournalReady = true;
       return SaveInFlightJournalV103();
