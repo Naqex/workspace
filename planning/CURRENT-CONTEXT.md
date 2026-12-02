@@ -1,5 +1,7 @@
 # Current context — Naqex Workspace
 
+**Delta cục bộ 02/12/2026 — kiểm chứng T3/C10:** xem [hồ sơ local](../.runtime/offensive5/owner-event-repair/qualification/REPORT.md). Đã bổ sung replay từng lệnh, sáu lượt MT5 cố định trên 2024 và sửa hai lỗi file I/O của research fork; không thay EA gốc/SSOT. T3 chỉ là ứng viên ưu tiên kiểm chứng, chưa được chứng nhận toàn bộ vòng đời cùng feed, khớp lệnh hoặc thu nhập tương lai. Giữ 0 VND, không gửi lệnh broker, không mở holdout lịch sử 2025+; không đổi trạng thái node1 từ lượt local này.
+
 `28/11/2026 16:10 ICT` · `WORK: TOTAL-OFFENSIVE-5-V5.3-FINAL | 26/26 SSOT RECONCILED | 0-VND | LIVE-NODE1: READ-ONLY | HOLDOUT 2025+ SEALED`
 
 `GOAL-NOW: KHÓA BÁO CÁO TỔNG KẾT & SỔ ĐĂNG KÝ WAVE 5 (GATE W5-G19) | GIỮ V1.03 BẤT BIẾN + T3_BALANCED_EV (V1.03-SPRINT) | PORT_V5 == PORT_7E | REJECT_V105_ML_KEEP_V103 | CHUẨN BỊ CHUỖI MỐC THỰC ĐỊA 30/11 -> 14/12 (0 VND · ORDERSEND = 0)`
