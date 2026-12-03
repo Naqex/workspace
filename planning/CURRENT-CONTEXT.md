@@ -1,6 +1,6 @@
 # Current context — Naqex Workspace
 
-**Delta cục bộ 02/12/2026 — kiểm chứng T3/C10:** xem [hồ sơ local](../.runtime/offensive5/owner-event-repair/qualification/REPORT.md). Đã bổ sung replay từng lệnh, sáu lượt MT5 cố định trên 2024 và sửa hai lỗi file I/O của research fork; không thay EA gốc/SSOT. T3 chỉ là ứng viên ưu tiên kiểm chứng, chưa được chứng nhận toàn bộ vòng đời cùng feed, khớp lệnh hoặc thu nhập tương lai. Giữ 0 VND, không gửi lệnh broker, không mở holdout lịch sử 2025+; không đổi trạng thái node1 từ lượt local này.
+**Delta cục bộ 03/12/2026 — kiểm chứng T3/C10:** xem [bằng chứng và giới hạn hiện hành](../.runtime/offensive5/owner-event-repair/qualification/EXECUTION-FOLLOWUP.md). Đã đối soát vòng đời native một vé trên 2024, mười case trễ Tester, deal Demo cũ và telemetry Trader mặc định tắt. Ví hai vé/tái đầu tư, payout thật và so EA–Trader trên runtime thật vẫn chưa chứng nhận; chưa mua vé/triển khai. [Bảng kinh tế trước đó](../.runtime/offensive5/owner-event-repair/qualification/REPORT.md) giữ nguyên phạm vi. Giữ 0 VND, không gửi lệnh broker mới, không mở holdout lịch sử 2025+. Theo yêu cầu owner đã đọc tình trạng máy thực thi: MT5 kết nối nhưng audit chỉ thấy chặn rủi ro theo mã; chưa sửa/restart.
 
 `28/11/2026 16:10 ICT` · `WORK: TOTAL-OFFENSIVE-5-V5.3-FINAL | 26/26 SSOT RECONCILED | 0-VND | LIVE-NODE1: READ-ONLY | HOLDOUT 2025+ SEALED`
 
