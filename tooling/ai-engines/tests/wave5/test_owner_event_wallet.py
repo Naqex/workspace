@@ -17,7 +17,7 @@ def inputs(days=3, bankroll=600.0):
             0, 0, bankroll, 1, 1, 1, 0, .4, False, 1.0]
 
 
-def run_python(monkeypatch, args, net=None, status=None, flat=None, passed=None, accepted=None, reuse=True):
+def run_python(monkeypatch, args, net=None, status=None, flat=None, passed=None, accepted=None, reuse=True, max_loss=None):
     days = args[0].shape[1]
     net = np.zeros((days, 3)) if net is None else net
     status = np.zeros((days, 3)) if status is None else status
@@ -34,8 +34,56 @@ def run_python(monkeypatch, args, net=None, status=None, flat=None, passed=None,
                          flat[src, phase], passed[src, phase], min(balance, ending), 0.])
 
     monkeypatch.setattr(wallet, "replay_event_day", oracle)
-    wallet.validate_wallet_inputs(*args)
-    return wallet._replay_event_wallet.py_func(*args, reuse), phases
+    wallet.validate_wallet_inputs(*args, max_loss_usd=max_loss)
+    return wallet._replay_event_wallet.py_func(*args, reuse, 0.0 if max_loss is None else max_loss), phases
+
+
+@pytest.mark.parametrize(("initial", "sale", "expected_fee"), [(1, 1, 71.75), (2, 2, 143.5)])
+def test_loss_cap_stops_retry_while_unspent_bankroll_remains(monkeypatch, initial, sale, expected_fee):
+    args = inputs(days=14, bankroll=600.)
+    args[9:12] = initial, sale, 2
+    net = np.tile([-1000., 0., 0.], (14, 1))
+    status = np.tile([2., 0., 0.], (14, 1))
+    (v, _, e), _ = run_python(monkeypatch, args, net=net, status=status, max_loss=150.)
+    assert v[0, 9] == initial and v[0, 7] == 1
+    assert v[0, 3] == pytest.approx(expected_fee)
+    assert e[0, 0] == pytest.approx(-expected_fee)
+    assert 600. - v[0, 3] > 102.5  # Cash affordability alone must not reopen risk.
+
+
+def test_unpaid_funded_profit_cannot_offset_owner_loss_cap(monkeypatch):
+    args = inputs(days=5)
+    args[11] = 2
+    args[1][0, 13] = 1000.
+    net = np.tile([1000., 500., 1000.], (5, 1))
+    passed = np.tile([1., 1., 0.], (5, 1))
+    (v, _, _), _ = run_python(monkeypatch, args, net=net, passed=passed, max_loss=90.)
+    assert v[0, 9] == 1 and v[0, 4] == 0 and v[0, 5] == 0
+
+
+def test_settled_withdrawal_can_offset_net_pocket_loss_without_double_count(monkeypatch):
+    args = inputs(days=4, bankroll=200.)
+    args[11] = 2
+    args[13] = 0.
+    net = np.tile([1000., 500., 100.], (4, 1))
+    passed = np.tile([1., 1., 0.], (4, 1))
+    (v, _, e), _ = run_python(monkeypatch, args, net=net, passed=passed, max_loss=90.)
+    assert v[0, 9] == 2
+    assert v[0, 3] == pytest.approx(174.25)
+    assert e[0, 0] >= -90. and v[0, 8] < 1e-9
+
+
+@pytest.mark.parametrize("limit", [True, False, 0., -1., np.nan, np.inf, -np.inf, 601.])
+def test_poisoned_loss_limits_rejected(limit):
+    with pytest.raises(ValueError, match="Loss limit"):
+        wallet.validate_wallet_inputs(*inputs(), max_loss_usd=limit)
+
+
+def test_initial_batch_must_fit_loss_cap_even_when_cash_is_sufficient():
+    args = inputs()
+    args[9:12] = 2, 2, 2
+    with pytest.raises(ValueError, match="Initial ticket batch"):
+        wallet.validate_wallet_inputs(*args, max_loss_usd=100.)
 
 
 @pytest.mark.parametrize(("initial", "sale", "first_fee", "total_fee"), [

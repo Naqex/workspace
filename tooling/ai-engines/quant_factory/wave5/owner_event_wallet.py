@@ -34,6 +34,7 @@ def _replay_event_wallet(
     recoup,
     friction,
     reuse_identical_accounts=True,
+    max_loss_usd=0.0,
 ):
     n_paths, horizon = indices.shape
     values = np.zeros((n_paths, 18))
@@ -41,6 +42,7 @@ def _replay_event_wallet(
     extra = np.zeros((n_paths, 4))
     first_contract = contracts[initial_variant]
     next_contract = contracts[next_variant]
+    loss_floor = bankroll - max_loss_usd if max_loss_usd > 0.0 else 0.0
     cash_ceiling = 3.0 * max(
         first_contract[1] * (1.0 + first_contract[3]),
         next_contract[1] * (1.0 + next_contract[3]),
@@ -105,6 +107,10 @@ def _replay_event_wallet(
                     price = c[2] if sale_ticket else c[1]
                     payment = price * (1.0 + c[3])
                     if cash + 1e-9 < payment or base_used + c[0] > 400000.0 + 1e-6:
+                        break
+                    # Settled cash and withdrawals count toward recovery; funded
+                    # account equity cannot finance a ticket or offset this stop.
+                    if cash + withdrawn - payment < loss_floor - 1e-9:
                         break
                     cash -= payment
                     fees += payment
@@ -281,6 +287,7 @@ def validate_wallet_inputs(
     indices, contracts, profiles, day_meta, trade_meta, marks,
     initial_variant, next_variant, bankroll, initial_tickets,
     initial_sale_tickets, exam_cap, timing, reinvest, recoup, friction,
+    max_loss_usd=None,
 ):
     """Check cash/profile controls once before the compiled account loop."""
     integer_controls = (initial_variant, next_variant, initial_tickets, initial_sale_tickets, exam_cap, timing)
@@ -301,6 +308,14 @@ def validate_wallet_inputs(
             raise ValueError(f"Invalid finite {name}")
     if bankroll <= 0.0 or not 0.0 <= reinvest <= 1.0 or friction < 1.0:
         raise ValueError("Cash/reinvestment/friction outside allowed range")
+    if max_loss_usd is not None:
+        if (
+            isinstance(max_loss_usd, (bool, np.bool_))
+            or not isinstance(max_loss_usd, (int, float, np.integer, np.floating))
+            or not math.isfinite(max_loss_usd)
+            or not 0.0 < max_loss_usd <= bankroll
+        ):
+            raise ValueError("Loss limit must be finite, positive and within bankroll")
     arrays = (indices, contracts, profiles, day_meta, trade_meta, marks)
     if any(not isinstance(a, np.ndarray) for a in arrays):
         raise ValueError("Expected admitted ndarray inputs")
@@ -349,17 +364,21 @@ def validate_wallet_inputs(
     initial_fee = (initial_sale_tickets * c[2] + (initial_tickets - initial_sale_tickets) * c[1]) * (1.0 + c[3])
     if bankroll + 1e-9 < initial_fee:
         raise ValueError("Cannot afford the complete initial ticket batch")
+    if max_loss_usd is not None and initial_fee > max_loss_usd + 1e-9:
+        raise ValueError("Initial ticket batch exceeds owner cash loss limit")
 
 
 def replay_event_wallet(
     indices, contracts, profiles, day_meta, trade_meta, marks,
     initial_variant, next_variant, bankroll, initial_tickets,
     initial_sale_tickets, exam_cap, timing, reinvest, recoup, friction,
+    max_loss_usd=None,
 ):
     validate_wallet_inputs(
         indices, contracts, profiles, day_meta, trade_meta, marks,
         initial_variant, next_variant, bankroll, initial_tickets,
         initial_sale_tickets, exam_cap, timing, reinvest, recoup, friction,
+        max_loss_usd,
     )
     # Admit price/metadata once here, never once per account/day. Batch callers
     # may use the compiled function after this same full admission has passed.
@@ -372,4 +391,5 @@ def replay_event_wallet(
         indices, contracts, profiles, day_meta, trade_meta, marks,
         initial_variant, next_variant, bankroll, initial_tickets,
         initial_sale_tickets, exam_cap, timing, reinvest, recoup, friction,
+        max_loss_usd=0.0 if max_loss_usd is None else float(max_loss_usd),
     )
