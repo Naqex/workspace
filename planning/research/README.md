@@ -3,6 +3,8 @@
 > **Quy tắc tra cứu:** Xem SSOT tổng thể tại [TOP1-SOLO-QUANT-MASTER-PLAN.md](../TOP1-SOLO-QUANT-MASTER-PLAN.md), trạng thái phiên tại [CURRENT-CONTEXT.md](../CURRENT-CONTEXT.md), và sổ đăng ký máy đọc tại [PORTFOLIO-REGISTRY.json](PORTFOLIO-REGISTRY.json).
 > Kiểm tra metadata bằng `python -X utf8 tooling/ai-engines/research_inventory.py` ([catalogue JSON](STRATEGY-CATALOGUE-20261107.json) · [hướng dẫn](STRATEGY-CATALOGUE-20261107.md#tra-bằng-chứng-đã-gắn-nhãn)).
 
+**Cập nhật kiểm chứng T3/C10 03/12/2026:** [hồ sơ local mới](../../.runtime/offensive5/owner-event-repair/qualification/EXECUTION-FOLLOWUP.md) đối soát vòng đời native một vé 2024, mười case trễ Tester, deal Demo cũ và điểm đo Trader. Chưa chứng nhận ví hai vé/tái đầu tư, payout thật hoặc so khớp EA–Trader trên runtime thật; chưa cho phép mua vé/triển khai. [Bảng độ nhạy chi phí](../../.runtime/offensive5/owner-event-repair/qualification/REPORT.md) và kết quả Wave 5 bên dưới giữ phạm vi lịch sử của từng mô hình.
+
 ## 0A. Chiến Dịch Total Offensive #5 v5.3 FINAL (`28/11/2026` — Deep Alpha Factory & Quang Phổ `5` Bậc × `4` Pha)
 
 | Hạng mục | Tóm tắt bằng chứng (`0 VND`, `OrderSend = 0`, `Holdout = 0`, `26/26` SHA-256) | Tài liệu gốc |

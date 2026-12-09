@@ -112,7 +112,13 @@ class ClockSDK:
         out=[]
         for r in rows:
             at=self.clock.utc_seconds(r.time,self.server)
-            if first.timestamp()<=at<=end.timestamp():out.append(r._replace(time=int(at)))
+            if first.timestamp()<=at<=end.timestamp():
+                # Native TradeDeal exposes _asdict(), but not namedtuple._replace().
+                # Preserve its read contract while overriding only the UTC clock.
+                from types import SimpleNamespace
+                replace=getattr(r,'_replace',None)
+                out.append(replace(time=int(at)) if callable(replace)
+                           else SimpleNamespace(**(r._asdict()|{'time':int(at)})))
         return out
     def copy_ticks_range(self,asset,first,end,flags):
         from datetime import datetime,timezone

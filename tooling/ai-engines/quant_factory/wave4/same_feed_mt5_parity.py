@@ -45,10 +45,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
 from html.parser import HTMLParser
+from numbers import Integral, Real
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 import numpy as np
@@ -1125,6 +1127,52 @@ def load_ftmo_m1_bundle(
     return bundle
 
 
+def _validate_lifecycle_action(action: Any) -> dict[str, Any]:
+    """Reject malformed controller updates before touching account state."""
+    if action is None:
+        return {}
+    if not isinstance(action, Mapping):
+        raise TypeError("Lifecycle action must be a mapping or None")
+    allowed = {"config", "balance", "anchor", "anchor_equity", "auto_kill_active",
+               "phase", "close_reason", "stop", "block"}
+    if set(action) - allowed:
+        raise ValueError("Unsupported lifecycle action field")
+    result = dict(action)
+    for key in ("balance", "anchor", "anchor_equity"):
+        if key in result:
+            value = result[key]
+            if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+                raise ValueError(f"Lifecycle {key} must be a finite real number")
+    for key in ("auto_kill_active", "stop", "block"):
+        if key in result and type(result[key]) is not bool:
+            raise ValueError(f"Lifecycle {key} must be bool")
+    if "phase" in result:
+        value = result["phase"]
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+            raise ValueError("Lifecycle phase must be a nonnegative integer")
+    if "close_reason" in result and (not isinstance(result["close_reason"], str) or not result["close_reason"].strip()):
+        raise ValueError("Lifecycle close_reason must be a nonempty string")
+    if "config" in result:
+        cfg = result["config"]
+        if not isinstance(cfg, PresetConfig):
+            raise TypeError("Lifecycle config must be PresetConfig")
+        for field in fields(cfg):
+            value = getattr(cfg, field.name)
+            if field.type in ("float", float):
+                if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+                    raise ValueError(f"Lifecycle config {field.name} must be finite")
+            elif field.type in ("int", int):
+                if isinstance(value, bool) or not isinstance(value, Integral):
+                    raise ValueError(f"Lifecycle config {field.name} must be integer")
+            elif field.type in ("bool", bool) and type(value) is not bool:
+                raise ValueError(f"Lifecycle config {field.name} must be bool")
+            elif field.type in ("str", str) and not isinstance(value, str):
+                raise ValueError(f"Lifecycle config {field.name} must be string")
+        if cfg.initial_balance_usd <= 0 or cfg.leverage <= 0:
+            raise ValueError("Lifecycle config capital and leverage must be positive")
+    return result
+
+
 def simulate_v103_same_feed_m1(
     m1_bundle: Mapping[str, Mapping[str, Any]],
     cfg: PresetConfig,
@@ -1132,6 +1180,7 @@ def simulate_v103_same_feed_m1(
     *,
     from_date: str = "2024.01.02",
     to_date: str = "2024.12.31",
+    lifecycle_hook: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
     """Run exact same-feed Python simulation of `Naqex_Master_Prop7E_v103.mq5` on MT5 `Model=1` M1 bars.
 
@@ -1147,6 +1196,12 @@ def simulate_v103_same_feed_m1(
 
     from_srv_ts = int(datetime.fromisoformat(from_date.replace(".", "-") + "T00:00:00+00:00").timestamp())
     to_srv_ts = int(datetime.fromisoformat(to_date.replace(".", "-") + "T00:00:00+00:00").timestamp())
+
+    # Optional offline controller receives only independently regenerated Python state.
+    lifecycle_stopped = False
+    lifecycle_phase: int | None = None
+    last_cycle_srv = from_srv_ts
+    last_cycle_utc = mt5_tester_now_utc(from_srv_ts, cfg.tester_utc_offset_h)
 
     news_index = RedNewsCalendarIndex(
         red_news_events,
@@ -1340,6 +1395,38 @@ def simulate_v103_same_feed_m1(
                 "balance_after_exit": bal,
             }
         )
+        if lifecycle_hook is not None:
+            closed_positions[-1]["lifecycle_phase"] = pos["lifecycle_phase"]
+
+    def _lifecycle_cycle(event: str, srv_ts: int, now_utc: int) -> bool:
+        nonlocal cfg, bal, day_anchor_bal, day_anchor_eq, auto_kill_active
+        nonlocal lifecycle_stopped, lifecycle_phase, open_positions
+        if lifecycle_hook is None:
+            return False
+        state = {
+            "utc": now_utc, "server_ts": srv_ts, "reset_day": day_key,
+            "balance": bal, "equity": bal + sum(_unrealized_pnl_usd(p) for p in open_positions),
+            "anchor": day_anchor_bal, "anchor_equity": day_anchor_eq,
+            "positions": len(open_positions), "config": cfg, "phase": lifecycle_phase,
+            "entry": dict(open_positions[-1]) if event == "entry" else None,
+        }
+        action = _validate_lifecycle_action(lifecycle_hook(event, MappingProxyType(state)))
+        cfg = action.get("config", cfg)
+        bal = float(action.get("balance", bal))
+        day_anchor_bal = float(action.get("anchor", day_anchor_bal))
+        day_anchor_eq = float(action.get("anchor_equity", day_anchor_eq))
+        auto_kill_active = bool(action.get("auto_kill_active", auto_kill_active))
+        lifecycle_phase = action.get("phase", lifecycle_phase)
+        if action.get("close_reason"):
+            for p in open_positions:
+                px = cur_bid[p["symbol"]] if p["is_buy"] else cur_ask[p["symbol"]]
+                _close_position(p, px, srv_ts, now_utc, str(action["close_reason"]))
+            open_positions = []
+            _validate_lifecycle_action(lifecycle_hook(
+                "retired", MappingProxyType({**state, "balance": bal, "equity": bal, "positions": 0})
+            ))
+        lifecycle_stopped = bool(action.get("stop", lifecycle_stopped))
+        return bool(action.get("block", False)) or lifecycle_stopped
 
     def _compute_open_risk_state() -> tuple[float, float, float, float, float, float, float, dict[str, float]]:
         uL = uS = jL = jS = iL = iS = tot = 0.0
@@ -1545,6 +1632,9 @@ def simulate_v103_same_feed_m1(
                 "entry_risk_mult": risk_mult,
             }
         )
+        if lifecycle_hook is not None:
+            open_positions[-1]["lifecycle_phase"] = lifecycle_phase
+            _lifecycle_cycle("entry", srv_ts, now_utc)
         next_pos_id += 1
         traded_day[engine_idx] = sess_day_key
 
@@ -1582,12 +1672,14 @@ def simulate_v103_same_feed_m1(
 
     # Main MT5 Model=1 M1 bar -> 4-tick event loop
     for bi in range(n_bars):
+        if lifecycle_stopped:
+            break
         bar_srv_ts = int(uj_srv[bi])
         bar_utc_base = mt5_tester_now_utc(bar_srv_ts, cfg.tester_utc_offset_h)
         u_yr, u_mon, u_day, u_hr, mql_dow, utc_day, hel_off, ny_off, ny_day, is_us_half = _hour_info(bar_utc_base)
 
         # Fast-skip completely inactive rollover hours when flat (no box, no positions, no E4/E5/E7)
-        if not open_positions and (u_hr >= 21 or mql_dow in (0, 6)):
+        if lifecycle_hook is None and not open_positions and (u_hr >= 21 or mql_dow in (0, 6)):
             # Still update day anchor on Prague reset (22:00/23:00 UTC)
             rdk = _current_reset_day_key(bar_srv_ts, bar_utc_base, cfg.daily_reset_mode)
             if rdk != day_key:
@@ -1636,6 +1728,7 @@ def simulate_v103_same_feed_m1(
         for t_idx, sec_off in ((0, 0), (1, 20), (2, 40), (3, 59)):
             srv_ts = bar_srv_ts + sec_off
             now_utc = bar_utc_base + sec_off
+            last_cycle_srv, last_cycle_utc = srv_ts, now_utc
 
             for s in PORT_7E_SYMBOLS:
                 bpx = sym_tick_prices[s][t_idx]
@@ -1672,6 +1765,11 @@ def simulate_v103_same_feed_m1(
                 day_anchor_bal = bal
                 day_anchor_eq = bal if cfg.daily_reset_mode == 1 else max(bal, eq_tmp)
                 auto_kill_active = False
+
+            if lifecycle_hook is not None and _lifecycle_cycle("before", srv_ts, now_utc):
+                if lifecycle_stopped:
+                    break
+                continue
 
             # 3. Equity & phase risk multiplier
             eq = bal + (sum(_unrealized_pnl_usd(p) for p in open_positions) if open_positions else 0.0)
@@ -1742,6 +1840,10 @@ def simulate_v103_same_feed_m1(
                     auto_kill_active = True
 
             if auto_kill_active or mql_dow in (0, 6):
+                if lifecycle_hook is not None:
+                    _lifecycle_cycle("after", srv_ts, now_utc)
+                    if lifecycle_stopped:
+                        break
                 continue
 
             # 5. CollectIntents() + ProcessIntentAtomicallyV103() in MQL5 order: E1->E2->E3->E6->E4->E5->E7
@@ -2020,10 +2122,18 @@ def simulate_v103_same_feed_m1(
                                 srv_ts=srv_ts, now_utc=now_utc, u_hr=u_hr, mql_dow=mql_dow,
                             )
 
+            if lifecycle_hook is not None:
+                _lifecycle_cycle("after", srv_ts, now_utc)
+                if lifecycle_stopped:
+                    break
+
     # Close any residual open position at end of test (matching MT5 Tester end-of-test close)
     if open_positions:
-        last_srv = int(uj_srv[-1]) + 59
-        last_utc = mt5_tester_now_utc(last_srv, cfg.tester_utc_offset_h)
+        last_srv = last_cycle_srv if lifecycle_hook is not None else int(uj_srv[-1]) + 59
+        last_utc = (
+            last_cycle_utc if lifecycle_hook is not None
+            else mt5_tester_now_utc(last_srv, cfg.tester_utc_offset_h)
+        )
         for p in list(open_positions):
             ps = p["symbol"]
             cpx = cur_bid[ps] if p["is_buy"] else cur_ask[ps]
