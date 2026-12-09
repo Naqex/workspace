@@ -6,7 +6,13 @@ from datetime import UTC, datetime
 import numpy as np
 import pytest
 from quant_factory.wave4 import same_feed_mt5_parity as sfp
-from quant_factory.wave5.owner_same_feed_lifecycle import OneTicketLifecycle, phase_config, reconcile
+from quant_factory.wave5.owner_same_feed_lifecycle import (
+    OneTicketLifecycle,
+    phase_config,
+    read_native_admissions,
+    reconcile,
+    reconcile_admissions,
+)
 
 
 def check(condition, message):
@@ -141,6 +147,124 @@ def test_reconciliation_retains_count_price_lot_and_event_mismatches():
     check(rec["verdict"] == "MISMATCH" and rec["mismatched_trade_count"] == 1, "Lot mismatch must never pass")
     rec = reconcile([p], dict(positions=[], unclosed_remaining=0), [], [])
     check(rec["unmatched_python"] == [p] and rec["verdict"] == "MISMATCH", "Missing native entry retained")
+
+
+def test_admission_trace_reconciles_identity_and_exact_sizing_inputs(tmp_path):
+    values = {
+        "utc": 1704178800,
+        "phase": 0,
+        "engine_id": "E1_USDJPY_TOKYO",
+        "balance": 10000.0,
+        "equity": 10000.0,
+        "anchor": 10000.0,
+        "capital": 10000.0,
+        "base_pct": 0.16,
+        "mult": 4.5,
+        "raw_loss": 200.0,
+        "sym_headroom": 1.75,
+        "factor_headroom": 2.0,
+        "free_margin": 10000.0,
+        "margin_perlot": 1000.0,
+        "minimum": 0.01,
+        "step": 0.01,
+        "maximum": 50.0,
+        "lots": 0.34,
+    }
+    exact = reconcile_admissions([values], [{**values}])
+    check(exact["verdict"] == "PASS" and exact["exact_count"] == 1, "Exact decision trace must pass")
+
+    changed = reconcile_admissions([values], [{**values, "base_pct": 0.1606}])
+    check(changed["verdict"] == "MISMATCH", "Base-risk drift must fail admission parity")
+    check(changed["field_mismatches"] == {"base_pct": 1}, "Drift must identify the owning input")
+
+    shifted = reconcile_admissions([values], [{**values, "utc": values["utc"] + 20}])
+    check(
+        shifted["verdict"] == "MISMATCH"
+        and len(shifted["unmatched_python"]) == 1
+        and len(shifted["unmatched_native"]) == 1,
+        "Tick identity drift must not be hidden as a fill difference",
+    )
+
+    trace = tmp_path / "OwnerQualificationEntries.csv"
+    header = ["utc", "phase", "engine", *(k for k in values if k not in ("utc", "phase", "engine_id"))]
+    trace.write_text(
+        ",".join(header)
+        + "\n"
+        + ",".join(
+            str("E1_USDJPY_TOKYO" if key == "engine" else values[key])
+            for key in ("utc", "phase", "engine", *(header[3:]))
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    loaded = read_native_admissions(trace)
+    check(loaded == [values], "Native admission CSV must preserve the exact decision identity")
+
+    for field, poison in (("utc", 1735689600), ("base_pct", "nan"), ("lots", 0), ("step", 0)):
+        poisoned_values = {**values, field: poison}
+        trace.write_text(
+            ",".join(header)
+            + "\n"
+            + ",".join(
+                str(
+                    "E1_USDJPY_TOKYO"
+                    if key == "engine"
+                    else poisoned_values[key]
+                )
+                for key in ("utc", "phase", "engine", *(header[3:]))
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            read_native_admissions(trace)
+
+
+def test_reconciliation_admission_gate_cannot_be_bypassed():
+    p = dict(
+        position_id="1",
+        engine_id="E1_USDJPY_TOKYO",
+        symbol="USDJPY",
+        side="BUY",
+        entry_server_time="2024.01.02 05:00:00",
+        exit_server_time="2024.01.02 16:00:00",
+        entry_price=145.0,
+        exit_price=146.0,
+        sl_price=144.0,
+        lots=0.1,
+        net_pnl_usd=68.0,
+        commission_usd=-0.5,
+        swap_usd=0.0,
+    )
+    admission = {
+        "utc": 1704178800,
+        "phase": 0,
+        "engine_id": "E1_USDJPY_TOKYO",
+        "balance": 10000.0,
+        "equity": 10000.0,
+        "anchor": 10000.0,
+        "capital": 10000.0,
+        "base_pct": 0.16,
+        "mult": 4.5,
+        "raw_loss": 200.0,
+        "sym_headroom": 1.75,
+        "factor_headroom": 2.0,
+        "free_margin": 10000.0,
+        "margin_perlot": 1000.0,
+        "minimum": 0.01,
+        "step": 0.01,
+        "maximum": 50.0,
+        "lots": 0.1,
+    }
+    rec = reconcile(
+        [p],
+        dict(positions=[dict(p)], unclosed_remaining=0),
+        [],
+        [],
+        python_admissions=[admission],
+        native_admissions=[],
+    )
+    check(rec["admission_gate_enabled"] and rec["verdict"] == "MISMATCH", "Missing native decision must fail")
 
 
 @pytest.mark.parametrize(

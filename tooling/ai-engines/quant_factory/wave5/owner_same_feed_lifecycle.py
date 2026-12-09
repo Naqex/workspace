@@ -253,6 +253,9 @@ def reconcile(
     native: Mapping[str, Any],
     python_events: list[dict[str, Any]],
     native_events: list[dict[str, Any]],
+    *,
+    python_admissions: list[dict[str, Any]] | None = None,
+    native_admissions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Match independently produced opportunities by engine/day/side and sequence.
 
@@ -332,8 +335,18 @@ def reconcile(
         if not same:
             event_diffs.append({"index": i, "python": pe, "native": ne})
     mismatch = sum(bool(p["differences"]) for p in matched)
+    admission_reconciliation = reconcile_admissions(
+        python_admissions or [],
+        native_admissions or [],
+    )
+    admission_gate_enabled = python_admissions is not None and native_admissions is not None
+    admission_failed = admission_gate_enabled and admission_reconciliation["verdict"] != "PASS"
     return {
-        "verdict": "PASS" if not (mismatch or unmatched_python or unmatched_native or event_diffs) else "MISMATCH",
+        "verdict": (
+            "PASS"
+            if not (mismatch or unmatched_python or unmatched_native or event_diffs or admission_failed)
+            else "MISMATCH"
+        ),
         "python_count": len(python_positions),
         "native_count": len(native["positions"]),
         "matched_opportunity_count": len(matched),
@@ -343,6 +356,8 @@ def reconcile(
         "unmatched_python": unmatched_python,
         "unmatched_native": unmatched_native,
         "lifecycle_event_differences": event_diffs,
+        "admission_gate_enabled": admission_gate_enabled,
+        "admission_reconciliation": admission_reconciliation,
         "python_trade_net_usd": round(sum(p["net_pnl_usd"] for p in python_positions), 2),
         "native_trade_net_usd": round(sum(p["net_pnl_usd"] for p in native["positions"]), 2),
         "native_report_unclosed": native["unclosed_remaining"],
@@ -350,6 +365,157 @@ def reconcile(
             "Native HTML positions use existing engine parser FIFO/exact-volume; raw reports "
             "retained for ambiguous simultaneous lots."
         ),
+    }
+
+
+def read_native_admissions(path: Path) -> list[dict[str, Any]]:
+    required = {
+        "utc",
+        "phase",
+        "engine",
+        "balance",
+        "equity",
+        "anchor",
+        "capital",
+        "base_pct",
+        "mult",
+        "raw_loss",
+        "sym_headroom",
+        "factor_headroom",
+        "free_margin",
+        "margin_perlot",
+        "minimum",
+        "step",
+        "maximum",
+        "lots",
+    }
+    engines = {
+        "E1_USDJPY_TOKYO",
+        "E2_USDJPY_EXP80",
+        "E3_GBPUSD_VH",
+        "E4_US100_SESS40",
+        "E5_US100_RS1130",
+        "E6_EURJPY_VOLCOMP",
+        "E7_USDJPY_NY10ET",
+    }
+    rows = []
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if set(reader.fieldnames or ()) != required:
+            raise ValueError(f"Native admission trace columns drifted: {path}")
+        for raw in reader:
+            engine = raw.pop("engine")
+            phase = int(raw.pop("phase"))
+            row = {"engine_id": engine, "phase": phase}
+            row.update(
+                {
+                    name: (int(value) if name == "utc" else float(value))
+                    for name, value in raw.items()
+                }
+            )
+            if engine not in engines or phase not in (0, 1, 2):
+                raise ValueError("Native admission trace has invalid engine/phase identity")
+            if not 1704153600 <= row["utc"] < 1735689600:
+                raise ValueError("Native admission trace breached sealed 2024 window")
+            numeric = [value for key, value in row.items() if key != "engine_id"]
+            if any(not math.isfinite(value) for value in numeric):
+                raise ValueError("Native admission trace contains nonfinite numeric data")
+            for field in (
+                "balance",
+                "equity",
+                "anchor",
+                "capital",
+                "base_pct",
+                "raw_loss",
+                "margin_perlot",
+                "minimum",
+                "step",
+                "maximum",
+                "lots",
+            ):
+                if row[field] <= 0:
+                    raise ValueError(f"Native admission {field} must be positive")
+            for field in ("sym_headroom", "factor_headroom", "free_margin", "mult"):
+                if row[field] < 0:
+                    raise ValueError(f"Native admission {field} must be nonnegative")
+            if row["maximum"] < row["minimum"] or not row["minimum"] <= row["lots"] <= row["maximum"]:
+                raise ValueError("Native admission lots are outside the contract range")
+            if abs(row["lots"] / row["step"] - round(row["lots"] / row["step"])) > 1e-6:
+                raise ValueError("Native admission lots do not respect volume step")
+            rows.append(row)
+    if not rows:
+        raise ValueError(f"Native admission trace is empty: {path}")
+    return rows
+
+
+def reconcile_admissions(
+    python_admissions: list[dict[str, Any]],
+    native_admissions: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Reconcile admission identity before fill/accounting interpretation."""
+    numeric_fields = (
+        "balance",
+        "equity",
+        "anchor",
+        "capital",
+        "base_pct",
+        "mult",
+        "raw_loss",
+        "sym_headroom",
+        "factor_headroom",
+        "free_margin",
+        "margin_perlot",
+        "minimum",
+        "step",
+        "maximum",
+        "lots",
+    )
+
+    def key(row: Mapping[str, Any]) -> tuple[int, int, str]:
+        return int(row["utc"]), int(row["phase"]), str(row["engine_id"])
+
+    python_by_key: dict[tuple[int, int, str], list[dict[str, Any]]] = defaultdict(list)
+    native_by_key: dict[tuple[int, int, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in python_admissions:
+        python_by_key[key(row)].append(row)
+    for row in native_admissions:
+        native_by_key[key(row)].append(row)
+
+    matched = []
+    unmatched_python = []
+    unmatched_native = []
+    field_mismatches: dict[str, int] = defaultdict(int)
+    for k in sorted(set(python_by_key) | set(native_by_key)):
+        py_rows = python_by_key[k]
+        native_rows = native_by_key[k]
+        for py, native in zip(py_rows, native_rows, strict=False):
+            differences = {}
+            for field in numeric_fields:
+                if abs(float(py[field]) - float(native[field])) > 1e-8:
+                    differences[field] = {
+                        "python": py[field],
+                        "native": native[field],
+                        "delta": float(py[field]) - float(native[field]),
+                    }
+                    field_mismatches[field] += 1
+            matched.append({"key": list(k), "differences": differences})
+        unmatched_python.extend(py_rows[len(native_rows) :])
+        unmatched_native.extend(native_rows[len(py_rows) :])
+    exact = len([row for row in matched if not row["differences"]])
+    return {
+        "verdict": (
+            "PASS"
+            if exact == len(matched) and not unmatched_python and not unmatched_native
+            else "MISMATCH"
+        ),
+        "python_count": len(python_admissions),
+        "native_count": len(native_admissions),
+        "matched_count": len(matched),
+        "exact_count": exact,
+        "field_mismatches": dict(sorted(field_mismatches.items())),
+        "matched": matched,
+        "unmatched_python": unmatched_python,
+        "unmatched_native": unmatched_native,
     }
 
 
@@ -408,6 +574,7 @@ def run(native_dir: Path, m1_dir: Path, output: Path, profiles: list[str]) -> di
             derived,
             folder / "OwnerLifecycle.mq5",
             folder / "OwnerLifecycle.csv",
+            folder / "OwnerQualificationEntries.csv",
             folder / "native_completed_actual.htm",
             folder / "tester.ini",
         ]
@@ -494,14 +661,39 @@ def run(native_dir: Path, m1_dir: Path, output: Path, profiles: list[str]) -> di
         atomic_write_json(folder / "python-lifecycle-events.json", ctl.events)
         native = sfp.parse_v103_mt5_html_positions(native_dir / profile / "native_completed_actual.htm")
         native_events = read_native_events(native_dir / profile / "OwnerLifecycle.csv")
-        rec = reconcile(result["positions"], native, ctl.events, native_events)
+        native_admissions = read_native_admissions(
+            native_dir / profile / "OwnerQualificationEntries.csv"
+        )
+        rec = reconcile(
+            result["positions"],
+            native,
+            ctl.events,
+            native_events,
+            python_admissions=result["admission_decisions"],
+            native_admissions=native_admissions,
+        )
         atomic_write_json(folder / "reconciliation.json", rec)
         summary[profile] = {
             k: v
             for k, v in rec.items()
-            if k not in ("matched", "unmatched_python", "unmatched_native", "lifecycle_event_differences")
+            if k
+            not in (
+                "matched",
+                "unmatched_python",
+                "unmatched_native",
+                "lifecycle_event_differences",
+                "admission_reconciliation",
+            )
         }
         summary[profile].update(
+            admission_gate=rec["admission_reconciliation"]["verdict"],
+            admission_exact=rec["admission_reconciliation"]["exact_count"],
+            admission_total=rec["admission_reconciliation"]["matched_count"],
+            admission_python_count=rec["admission_reconciliation"]["python_count"],
+            admission_native_count=rec["admission_reconciliation"]["native_count"],
+            admission_unmatched_python=len(rec["admission_reconciliation"]["unmatched_python"]),
+            admission_unmatched_native=len(rec["admission_reconciliation"]["unmatched_native"]),
+            admission_field_mismatches=rec["admission_reconciliation"]["field_mismatches"],
             lifecycle=result["lifecycle"],
             end_balance_usd=result["end_balance_usd"],
             event_mismatch_count=len(rec["lifecycle_event_differences"]),

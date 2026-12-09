@@ -1302,6 +1302,7 @@ def simulate_v103_same_feed_m1(
 
     open_positions: list[dict[str, Any]] = []
     closed_positions: list[dict[str, Any]] = []
+    admission_decisions: list[dict[str, Any]] = []
     next_pos_id = 1
     e7_basket: tuple[tuple[str, int], ...] = (
         ("USDJPY", 1),
@@ -1596,6 +1597,7 @@ def simulate_v103_same_feed_m1(
             eurusd_bid=cur_bid["EURUSD"] or 1.08,
             gbpusd_bid=cur_bid["GBPUSD"] or 1.27,
         )
+        margin_per_lot = req_margin / lots
         if free_margin <= 0.0 or req_margin <= 0.0:
             return
         max_allow_m = free_margin * 0.85
@@ -1611,6 +1613,32 @@ def simulate_v103_same_feed_m1(
         if actual_risk_pct > eff_head + 1e-6:
             return
 
+        admission_decisions.append(
+            {
+                "utc": int(now_utc),
+                "phase": lifecycle_phase,
+                "engine_id": engine_id,
+                "magic": magic,
+                "symbol": sym,
+                "side": "BUY" if is_buy else "SELL",
+                "balance": bal,
+                "equity": eq_now,
+                "anchor": day_anchor_bal,
+                "capital": cfg.initial_balance_usd,
+                "base_pct": base_risk_pct,
+                "mult": risk_mult,
+                "raw_loss": loss_per_lot,
+                "sym_headroom": sym_head,
+                "factor_headroom": fac_head,
+                "free_margin": free_margin,
+                "margin_perlot": margin_per_lot,
+                "minimum": sa["vol_min"],
+                "step": sa["vol_step"],
+                "maximum": sa["vol_max"],
+                "lots": lots,
+                "allowed_risk_pct": allowed_risk,
+            }
+        )
         comm_in = -round_cent_half_up(sa["comm_per_lot_side"] * lots) if sa["comm_per_lot_side"] > 0.0 else 0.0
         bal = round_cent_half_up(bal + comm_in)
         open_positions.append(
@@ -2165,6 +2193,7 @@ def simulate_v103_same_feed_m1(
         "max_eq_dd_pct": round(max_eq_dd_pct, 3),
         "commission_total_usd": comm_tot,
         "swap_total_usd": 0.0,
+        "admission_decisions": admission_decisions,
         "positions": closed_positions,
     }
 
@@ -2933,7 +2962,7 @@ def _summarize_mt5_cached(mt5_data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _summarize_py_sim(sim: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in sim.items() if k != "positions"}
+    return {k: v for k, v in sim.items() if k not in ("positions", "admission_decisions")}
 
 
 def _compact_reconciliation(rec: Mapping[str, Any]) -> dict[str, Any]:
