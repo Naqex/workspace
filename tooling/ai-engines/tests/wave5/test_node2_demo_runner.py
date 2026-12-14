@@ -263,9 +263,8 @@ def test_prearm_rejects_research_only_preset_hash(tmp_path):
         / policy["executor"]["preset_filename"]
     )
     replacement = (
-        Path(__file__).resolve().parents[4]
-        / ".runtime/offensive5/owner-event-repair/presets/"
-        / "T3_BALANCED_EV_P1_RESEARCH_ONLY.set"
+        POLICY_PATH.parent
+        / "T3_BALANCED_EV_P1_RESEARCH_REFERENCE.set"
     )
     preset.write_bytes(replacement.read_bytes())
     with pytest.raises(
