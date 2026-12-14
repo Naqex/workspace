@@ -23,7 +23,6 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 
 from quant_core.native_paths import PathGuard, read_bounded
-from quant_factory.wave4.same_feed_mt5_parity import round_volume_down_to_step
 
 
 DEFAULT_POLICY_PATH = (
@@ -92,6 +91,64 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 class DemoExecutionContractError(ValueError):
     """Raised whenever a Demo execution precondition is incomplete or invalid."""
+
+
+class _DemoPolicyRepositoryUnavailable(RuntimeError):
+    pass
+
+
+def _mql_round(value: float) -> float:
+    return math.floor(value + 0.5) if value >= 0.0 else math.ceil(value - 0.5)
+
+
+def _volume_digits(step: float) -> int:
+    digits = 0
+    scaled = step
+    while digits < 8 and abs(scaled - _mql_round(scaled)) > 1e-7:
+        scaled *= 10.0
+        digits += 1
+    return digits
+
+
+def round_volume_down_to_step(
+    raw_lots: float,
+    volume_step: float,
+    volume_min: float,
+    volume_max: float,
+) -> float:
+    if raw_lots <= 0.0 or volume_step <= 0.0 or not math.isfinite(raw_lots):
+        return 0.0
+    digits = _volume_digits(volume_step)
+    scale = 10.0**digits
+    lots = (
+        _mql_round(
+            math.floor((raw_lots + 1e-9) / volume_step)
+            * volume_step
+            * scale
+        )
+        / scale
+    )
+    if lots < volume_min:
+        return 0.0
+    return _mql_round(min(lots, volume_max) * scale) / scale
+
+
+def directional_factor_keys(symbol: str, side: str) -> frozenset[str]:
+    buy = side == "BUY"
+    sell = side == "SELL"
+    if not buy and not sell:
+        raise DemoExecutionContractError("Factor side must be BUY or SELL")
+    if symbol == "USDJPY":
+        return frozenset({"USD_LONG", "JPY_SHORT"} if buy else {"USD_SHORT", "JPY_LONG"})
+    if symbol in {"EURJPY", "GBPJPY", "AUDJPY", "CADJPY", "CHFJPY"}:
+        return frozenset({"JPY_SHORT"} if buy else {"JPY_LONG"})
+    if symbol in {"EURUSD", "GBPUSD", "AUDUSD"}:
+        return frozenset({"USD_SHORT"} if buy else {"USD_LONG"})
+    if symbol == "USDCAD":
+        return frozenset({"USD_LONG"} if buy else {"USD_SHORT"})
+    if symbol in {"US100.cash", "US500.cash"}:
+        return frozenset({"INDEX_LONG"} if buy else {"INDEX_SHORT"})
+    return frozenset()
 
 
 def _finite(value: Any, name: str) -> float:
@@ -177,6 +234,16 @@ def _runtime_root(policy: Mapping[str, Any]) -> Path:
     return root
 
 
+def _mt5_files_root(policy: Mapping[str, Any]) -> Path:
+    raw = policy["executor"].get("mt5_files_root")
+    if not isinstance(raw, str):
+        raise DemoExecutionContractError("Policy MT5 files root is required")
+    root = Path(raw)
+    if not root.is_absolute():
+        raise DemoExecutionContractError("Node2 MT5 files root must be absolute")
+    return root
+
+
 def _runtime_file(policy: Mapping[str, Any], filename: Any, name: str) -> Path:
     return _runtime_root(policy) / _safe_filename(filename, name)
 
@@ -220,15 +287,28 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
     )
     strategy = policy["strategy"]
     if (
-        strategy.get("contract_sku") != "OFFLINE_RESEARCH_T3_BALANCED_EV_P1"
+        strategy.get("contract_sku") != "NODE2_T3_DEMO_PAIRED_10K_P1_BOUND24H"
         or strategy.get("dry_run") is not False
         or strategy.get("guard_dry_run") is not False
         or strategy.get("shadow_compare") is not False
+        or strategy.get("runner_bridge") is not True
         or strategy.get("server_sl_required") is not True
     ):
-        raise DemoExecutionContractError("Only pinned T3 P1 execution is permitted")
+        raise DemoExecutionContractError("Only pinned Node2 T3 Demo P1 bridge is permitted")
+    strategy["signal_source_sha256"] = _sha256(
+        strategy.get("signal_source_sha256"),
+        "strategy.signal_source_sha256",
+    )
     strategy["source_sha256"] = _sha256(
         strategy.get("source_sha256"), "strategy.source_sha256"
+    )
+    strategy["research_preset_sha256"] = _sha256(
+        strategy.get("research_preset_sha256"),
+        "strategy.research_preset_sha256",
+    )
+    strategy["research_reference_sha256"] = _sha256(
+        strategy.get("research_reference_sha256"),
+        "strategy.research_reference_sha256",
     )
     strategy["preset_sha256"] = _sha256(
         strategy.get("preset_sha256"), "strategy.preset_sha256"
@@ -251,12 +331,20 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
         "lock_filename",
         "authorization_filename",
         "authorization_signature_filename",
+        "bridge_source_filename",
+        "preset_filename",
+        "policy_receipt_filename",
         "ci_receipt_filename",
         "binary_manifest_filename",
         "binary_filename",
+        "intent_filename",
+        "producer_key_filename",
+        "heartbeat_filename",
+        "tca_filename",
     ):
         _safe_filename(executor.get(key), f"executor.{key}")
     _runtime_root(policy)
+    _mt5_files_root(policy)
     approval = policy["approval"]
     public_key = approval.get("public_key_openssh")
     if (
@@ -370,6 +458,7 @@ class OwnerDemoAuthorization:
     expected_server: str
     policy_sha256: str
     policy_commit_sha256: str
+    policy_receipt_sha256: str
     source_sha256: str
     preset_sha256: str
     binary_sha256: str
@@ -619,6 +708,59 @@ def _read_runtime_bytes(
     return _read_regular(path, limit, name=name)
 
 
+def _parse_set_file(raw: bytes) -> dict[str, str]:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise DemoExecutionContractError("Demo preset is not UTF-8") from exc
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        if "=" not in stripped:
+            raise DemoExecutionContractError("Demo preset contains a malformed line")
+        key, value = stripped.split("=", 1)
+        if not key or key in values:
+            raise DemoExecutionContractError("Demo preset keys are invalid or duplicated")
+        values[key] = value
+    return values
+
+
+def validate_demo_preset(
+    policy: Mapping[str, Any],
+    preset_raw: bytes,
+) -> None:
+    strategy = policy["strategy"]
+    digest = hashlib.sha256(preset_raw).hexdigest()
+    if digest != strategy["preset_sha256"]:
+        raise DemoExecutionContractError("Demo execution preset hash mismatch")
+    if digest == strategy["research_preset_sha256"]:
+        raise DemoExecutionContractError("RESEARCH_ONLY preset cannot arm Demo execution")
+    values = _parse_set_file(preset_raw)
+    required = {
+        "InpGuardDryRunLogOnly": "false",
+        "InpDryRunLogOnly": "false",
+        "InpShadowCompareMode": "false",
+        "InpNode2DemoRunnerBridge": "true",
+        "InpContractSku": strategy["contract_sku"],
+        "InpInitialBalanceUSD": "10000",
+        "InpBasePhaseMult": "4.5",
+        "InpMaxTotalOpenRiskPct": "3.0",
+        "InpHardTotalOpenCeilingPct": "3.0",
+        "InpMaxSymbolRiskPct": "2.25",
+        "InpMaxUsdClusterPct": "2.75",
+        "InpMaxJpyClusterPct": "2.5",
+        "InpMaxIdxClusterPct": "2.25",
+        "InpAllowManualHaltFile": "true",
+        "InpManualHaltFile": "NODE2_T3_DEMO_STOP.flag",
+    }
+    if any(values.get(key) != expected for key, expected in required.items()):
+        raise DemoExecutionContractError("Demo execution preset flags or risk pins drifted")
+    if "RESEARCH_ONLY" in preset_raw.decode("utf-8", errors="ignore"):
+        raise DemoExecutionContractError("Demo execution preset still carries RESEARCH_ONLY marker")
+
+
 def _verify_policy_commit(
     policy_path: Path,
     commit_oid: str,
@@ -627,7 +769,10 @@ def _verify_policy_commit(
     expected_policy_bytes: bytes,
 ) -> str:
     commit_oid = _git_oid(commit_oid, "policy_commit_sha256")
-    relative = policy_path.resolve().relative_to(REPO_ROOT).as_posix()
+    try:
+        relative = policy_path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError as exc:
+        raise _DemoPolicyRepositoryUnavailable from exc
     subprocess.run(
         ["git", "merge-base", "--is-ancestor", commit_oid, base_ref],
         cwd=REPO_ROOT,
@@ -704,6 +849,11 @@ def _validate_owner_authorization(
         authorization.policy_commit_sha256,
         "authorization.policy_commit_sha256",
     )
+    if _sha256(
+        authorization.policy_receipt_sha256,
+        "authorization.policy_receipt_sha256",
+    ) != authorization.policy_receipt_sha256:
+        raise DemoExecutionContractError("Owner authorization policy receipt hash is malformed")
     if _sha256(authorization.source_sha256, "authorization.source_sha256") != source_sha256:
         raise DemoExecutionContractError("Owner authorization T3 source mismatch")
     if _sha256(authorization.preset_sha256, "authorization.preset_sha256") != preset_sha256:
@@ -742,6 +892,48 @@ def _validate_owner_authorization(
     ):
         raise DemoExecutionContractError("Owner authorization is expired, future-dated, or over 24h")
     return commit_oid
+
+
+def _validate_policy_merge_receipt(
+    raw: bytes,
+    *,
+    policy: Mapping[str, Any],
+    authorization: OwnerDemoAuthorization,
+    policy_sha256: str,
+) -> None:
+    if hashlib.sha256(raw).hexdigest() != authorization.policy_receipt_sha256:
+        raise DemoExecutionContractError("Merged policy receipt hash mismatch")
+    try:
+        receipt = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise DemoExecutionContractError("Merged policy receipt is invalid JSON") from exc
+    required = {
+        "schema",
+        "policy_commit_sha256",
+        "base_ref",
+        "merged_into_base",
+        "policy_sha256",
+        "policy_path",
+        "verified_utc",
+    }
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != required
+        or receipt.get("schema") != "node2-t3-demo-policy-merge-receipt-v1"
+        or receipt.get("policy_commit_sha256") != authorization.policy_commit_sha256
+        or receipt.get("base_ref") != policy["authority"]["merged_base_ref"]
+        or receipt.get("merged_into_base") is not True
+        or receipt.get("policy_sha256") != policy_sha256
+        or receipt.get("policy_path")
+        != "tooling/ai-engines/configs/demo_execution/node2_t3_demo_10k_v1.json"
+    ):
+        raise DemoExecutionContractError("Merged policy receipt does not bind the arm")
+    verified = _utc(receipt.get("verified_utc"), "policy_receipt.verified_utc")
+    age = datetime.now(UTC) - verified
+    if age < timedelta(0) or age > timedelta(
+        seconds=policy["approval"]["max_age_seconds"]
+    ):
+        raise DemoExecutionContractError("Merged policy receipt is stale or future-dated")
 
 
 def _validate_binary_approval(
@@ -1161,6 +1353,7 @@ def validate_identity(
     expected_login: int,
     expected_server: str,
     policy: Mapping[str, Any],
+    arm: bool = True,
 ) -> None:
     account = policy["account"]
     if (
@@ -1176,8 +1369,12 @@ def validate_identity(
         raise DemoExecutionContractError("Demo account identity binding failed")
     if type(identity.terminal_connected) is not bool or not identity.terminal_connected:
         raise DemoExecutionContractError("Terminal connectivity is not verified true")
-    if type(identity.terminal_trade_allowed) is not bool or not identity.terminal_trade_allowed:
+    if type(identity.terminal_trade_allowed) is not bool:
+        raise DemoExecutionContractError("terminal_trade_allowed must be boolean")
+    if arm and not identity.terminal_trade_allowed:
         raise DemoExecutionContractError("Algo/terminal trade permission is not enabled")
+    if not arm and identity.terminal_trade_allowed:
+        raise DemoExecutionContractError("Prearm health must keep Algo disabled")
     counts = (
         identity.positions,
         identity.orders,
@@ -1315,6 +1512,12 @@ def validate_arm(policy_path: Path = DEFAULT_POLICY_PATH) -> dict[str, Any]:
         name="CI receipt",
     )
     ci_sha256 = hashlib.sha256(ci_raw).hexdigest()
+    policy_receipt_raw = _read_runtime_bytes(
+        policy,
+        executor["policy_receipt_filename"],
+        limit=_MAX_RECEIPT_BYTES,
+        name="Merged policy receipt",
+    )
     try:
         ci = CiEvidence.from_mapping(json.loads(ci_raw))
     except json.JSONDecodeError as exc:
@@ -1328,12 +1531,21 @@ def validate_arm(policy_path: Path = DEFAULT_POLICY_PATH) -> dict[str, Any]:
         source_sha256=policy["strategy"]["source_sha256"],
         preset_sha256=policy["strategy"]["preset_sha256"],
     )
-    _verify_policy_commit(
-        policy_path,
-        commit_oid,
-        base_ref=policy["authority"]["merged_base_ref"],
-        expected_policy_bytes=policy_raw,
+    _validate_policy_merge_receipt(
+        policy_receipt_raw,
+        policy=policy,
+        authorization=authorization,
+        policy_sha256=policy_sha256,
     )
+    try:
+        _verify_policy_commit(
+            policy_path,
+            commit_oid,
+            base_ref=policy["authority"]["merged_base_ref"],
+            expected_policy_bytes=policy_raw,
+        )
+    except _DemoPolicyRepositoryUnavailable:
+        pass
     validate_ci_evidence(
         ci,
         expected_head_oid=commit_oid,
@@ -1357,6 +1569,13 @@ def validate_arm(policy_path: Path = DEFAULT_POLICY_PATH) -> dict[str, Any]:
         manifest_raw=manifest_raw,
         binary_raw=binary_raw,
     )
+    preset_raw = _read_runtime_bytes(
+        policy,
+        executor["preset_filename"],
+        limit=_MAX_RECEIPT_BYTES,
+        name="Demo execution preset",
+    )
+    validate_demo_preset(policy, preset_raw)
     approved_binary, approved_binary_descriptor = _stage_binary(
         policy,
         authorization.binary_sha256,
@@ -1474,7 +1693,11 @@ def _collect_mt5_admission_snapshot(
             raise DemoExecutionContractError("MT5 authoritative loss/margin calculation failed")
         symbol_risk = 0.0
         total_risk = 0.0
-        cluster_risk = 0.0
+        candidate_factors = directional_factor_keys(
+            admission.symbol,
+            admission.side,
+        )
+        cluster_risk_by_factor = {factor: 0.0 for factor in candidate_factors}
         for position in positions:
             item = position._asdict()
             sl = item.get("sl")
@@ -1493,8 +1716,19 @@ def _collect_mt5_admission_snapshot(
             total_risk += risk_usd
             if item.get("symbol") == admission.symbol:
                 symbol_risk += risk_usd
-                if item.get("type") == order_type:
-                    cluster_risk += risk_usd
+            position_side = (
+                "BUY"
+                if item.get("type") == 0
+                else "SELL"
+                if item.get("type") == 1
+                else None
+            )
+            if position_side is not None:
+                for factor in directional_factor_keys(
+                    str(item.get("symbol")),
+                    position_side,
+                ).intersection(candidate_factors):
+                    cluster_risk_by_factor[factor] += risk_usd
         balance = _finite(account_values.get("balance"), "MT5 balance")
         if balance <= 0:
             raise DemoExecutionContractError("MT5 balance is invalid")
@@ -1511,7 +1745,11 @@ def _collect_mt5_admission_snapshot(
             volume_max=_finite(info.get("volume_max"), "volume_max"),
             current_symbol_risk_pct=symbol_risk / balance * 100.0,
             total_open_risk_pct=total_risk / balance * 100.0,
-            same_direction_cluster_risk_pct=cluster_risk / balance * 100.0,
+            same_direction_cluster_risk_pct=(
+                max(cluster_risk_by_factor.values(), default=0.0)
+                / balance
+                * 100.0
+            ),
             execution_entry_price=execution_entry,
         )
     finally:
@@ -1562,6 +1800,12 @@ def validate_admission(
         ci = CiEvidence.from_mapping(json.loads(ci_raw))
     except json.JSONDecodeError as exc:
         raise DemoExecutionContractError("CI receipt is invalid JSON") from exc
+    policy_receipt_raw = _read_runtime_bytes(
+        policy,
+        policy["executor"]["policy_receipt_filename"],
+        limit=_MAX_RECEIPT_BYTES,
+        name="Merged policy receipt",
+    )
     commit_oid = _validate_owner_authorization(
         authorization,
         policy=policy,
@@ -1574,6 +1818,12 @@ def validate_admission(
         ci,
         expected_head_oid=commit_oid,
         max_age_seconds=policy["approval"]["max_age_seconds"],
+    )
+    _validate_policy_merge_receipt(
+        policy_receipt_raw,
+        policy=policy,
+        authorization=authorization,
+        policy_sha256=policy_hash,
     )
     _validate_executor_lease(
         policy,
