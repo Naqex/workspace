@@ -1,10 +1,18 @@
 """Lifecycle witnesses, not live execution or a substitute for native runs."""
 
 import csv
+import sys
+import time
+from pathlib import Path
 
 import pytest
-from quant_factory.wave5.owner_continuous_native import audit_html_cash, audit_lifecycle, source_for
-from quant_factory.wave5.owner_execution_qualification import EA, extract_function
+from quant_factory.wave5.owner_continuous_native import (
+    audit_html_cash,
+    audit_lifecycle,
+    history_sync_source,
+    source_for,
+)
+from quant_factory.wave5.owner_execution_qualification import EA, _process_run, extract_function
 
 PHASES = [
     [4.5, 0.1, 0, 4.5, 4.5, 0.6, 7, 0.3, 4.25, 9.5, 1, 2.25, 2.75, 2.5, 2.25, 3],
@@ -147,12 +155,62 @@ def test_native_derivative_keeps_risk_function_and_refuses_non_tester():
     assert "TesterDeposit(" not in text
     assert "g_ownerPhaseTraded>=4 && OwnerFlat()" in text
     assert "(InpGuardDryRunLogOnly && !MQLInfoInteger(MQL_TESTER))" in guard
+    assert 'FileOpen("OwnerAdmissionTiming.csv"' in text
+    assert 'FileOpen("OwnerDealTrace.csv"' in text
+    assert "SYMBOL_TRADE_TICK_VALUE_LOSS" in text
+    assert "OwnerOnEntryDeal(trans); OwnerDealTrace(trans);" in text
+    trace = extract_function(text, "void OwnerDealTrace(")
+    assert "HistorySelect(" not in trace
+    assert "OWNER_DEAL_TRACE_MISSING_ENTRY" in trace
 
 
 def test_reset_calendar_uses_ea_ordinal_key_instead_of_yyyymmdd():
     text, _ = source_for(dict(phases=PHASES))
     assert "g_ownerLastCycleDay/1000" in text
     assert "(g_ownerLastCycleDay%1000)*86400" in text
+
+
+def test_narrow_residual_source_limits_engines_and_feeds():
+    text, _ = source_for(
+        dict(phases=PHASES),
+        allowed_magics={20261122, 20261128},
+        narrow_symbols=True,
+    )
+    assert "if(it.magic!=20261122 && it.magic!=20261128) return;" in text
+    assert "g_signals.Init(InpSymUSDJPY, InpSymEURJPY, InpSymEURJPY" in text
+    assert "g_signals.Init(InpSymUSDJPY, InpSymGBPUSD" not in text
+    assert extract_function(text, "double ComputePhaseRiskMultiplierV103(") == extract_function(
+        EA.read_text(encoding="utf-8"), "double ComputePhaseRiskMultiplierV103("
+    )
+    e3_text, _ = source_for(
+        dict(phases=PHASES),
+        allowed_magics={20261125},
+        narrow_symbols="e3",
+    )
+    assert "if(it.magic!=20261125) return;" in e3_text
+    assert "g_signals.Init(InpSymGBPUSD, InpSymGBPUSD, InpSymGBPUSD" in e3_text
+
+
+def test_history_sync_source_is_read_only_and_holdout_sealed():
+    source = history_sync_source()
+    for symbol in ("USDJPY", "GBPUSD", "EURJPY", "US100.cash", "US500.cash", "EURUSD", "AUDUSD", "USDCAD"):
+        assert f'"{symbol}"' in source
+    assert "MQLInfoInteger(MQL_TESTER)" in source
+    assert "D'2024.12.31 23:59:59'" in source
+    assert "D'2025.01.01 00:00'" in source
+    assert "OrderSend" not in source
+    assert "CopyRates(g_symbols[i],PERIOD_M1" in source
+    assert source.index("void OnTick()") < source.index("CopyRates(g_symbols[i],PERIOD_M1")
+    assert "D'2024.12.30 23:50:00'" in source
+    assert "bars<=100000" in source
+
+
+def test_offline_tester_ini_uses_primary_demo_cached_account(monkeypatch, tmp_path):
+    from quant_factory.wave5 import owner_continuous_native as module
+
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    assert source.count("f\"[Common]\\nLogin={PRIMARY_DEMO_LOGIN}\\nServer={EXPECTED_SERVER}") == 3
+    assert "Password=" not in source
 
 
 @pytest.mark.parametrize("mutation", ["unwitnessed_days", "jump_phase", "reset_amount", "activity_after_retire"])
@@ -224,3 +282,51 @@ def test_completed_lifecycle_rejects_before_registration_or_native_mutation(tmp_
     monkeypatch.setattr(module, "registered", lambda: pytest.fail("must not touch completed registration"))
     with pytest.raises(ValueError, match="completed native lifecycle"):
         module.run()
+
+
+@pytest.mark.parametrize("timeout", [True, 299, 1201, 900.5])
+def test_tester_timeout_rejects_unregistered_extremes(tmp_path, monkeypatch, timeout):
+    from quant_factory.wave5 import owner_continuous_native as module
+
+    monkeypatch.setattr(module, "LIFE", tmp_path)
+    with pytest.raises(ValueError, match="tester timeout"):
+        module.run(tester_timeout_seconds=timeout)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object is the native process boundary")
+def test_process_run_timeout_kills_child_tree(tmp_path):
+    import ctypes
+    from ctypes import wintypes
+
+    pid_path = tmp_path / "grandchild.pid"
+    child = "import time; time.sleep(60)"
+    parent = (
+        "import subprocess,sys,time,pathlib;"
+        "p=subprocess.Popen([sys.executable,'-c',%r]);"
+        "pathlib.Path(%r).write_text(str(p.pid));time.sleep(60)"
+    ) % (child, str(pid_path))
+    with pytest.raises(ValueError, match="timed out"):
+        _process_run([sys.executable, "-c", parent], tmp_path, 1.0)
+    pid = int(pid_path.read_text())
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def alive():
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        code = wintypes.DWORD()
+        try:
+            return bool(kernel.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+
+    for _ in range(50):
+        if not alive():
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("grandchild process survived owned job closure")

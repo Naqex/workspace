@@ -297,15 +297,80 @@ def compare_recovery(path):
 
 
 def _process_run(argv, cwd, timeout):
+    kernel = None
+    job_handle = None
+    suspended = False
     startup = subprocess.STARTUPINFO() if os.name == "nt" else None
     if startup is not None:
         startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startup.wShowWindow = 0
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS) if os.name == "nt" else 0
-    process = subprocess.Popen(
-        argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, startupinfo=startup, creationflags=flags
-    )
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class JobBasicLimits(ctypes.Structure):
+            _fields_ = [
+                ("process_time", ctypes.c_longlong),
+                ("job_time", ctypes.c_longlong),
+                ("flags", wintypes.DWORD),
+                ("minimum_working_set", ctypes.c_size_t),
+                ("maximum_working_set", ctypes.c_size_t),
+                ("active_process_limit", wintypes.DWORD),
+                ("affinity_mask", ctypes.c_size_t),
+                ("priority_class", wintypes.DWORD),
+                ("scheduling_class", wintypes.DWORD),
+            ]
+
+        class JobIoCounters(ctypes.Structure):
+            _fields_ = [
+                (name, ctypes.c_ulonglong)
+                for name in ("read", "write", "other", "read_bytes", "write_bytes", "other_bytes")
+            ]
+
+        class JobExtendedLimits(ctypes.Structure):
+            _fields_ = [
+                ("basic", JobBasicLimits),
+                ("io", JobIoCounters),
+                ("process_memory_limit", ctypes.c_size_t),
+                ("job_memory_limit", ctypes.c_size_t),
+                ("peak_process_memory_used", ctypes.c_size_t),
+                ("peak_job_memory_used", ctypes.c_size_t),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel.SetInformationJobObject.restype = wintypes.BOOL
+        kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        job_handle = kernel.CreateJobObjectW(None, None)
+        if not job_handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        limits = JobExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(job_handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            error = ctypes.get_last_error()
+            kernel.CloseHandle(job_handle)
+            raise ctypes.WinError(error)
+        suspended = True
+        flags |= 0x00000004  # CREATE_SUSPENDED
+    process = None
     try:
+        process = subprocess.Popen(
+            argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, startupinfo=startup, creationflags=flags
+        )
+        if suspended and kernel is not None and job_handle is not None:
+            process_handle = wintypes.HANDLE(int(process._handle))
+            if not kernel.AssignProcessToJobObject(job_handle, process_handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            resume = ctypes.WinDLL("ntdll").NtResumeProcess
+            resume.argtypes = [ctypes.c_void_p]
+            resume.restype = ctypes.c_long
+            if resume(int(process._handle)) != 0:
+                raise OSError("NtResumeProcess failed")
         return process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         process.terminate()
@@ -315,6 +380,12 @@ def _process_run(argv, cwd, timeout):
             process.kill()
             process.wait(timeout=5)
         raise ValueError("owned native process timed out") from None
+    finally:
+        if kernel is not None and job_handle is not None:
+            kernel.CloseHandle(job_handle)
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
 
 
 def run_native_probe():

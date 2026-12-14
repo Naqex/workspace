@@ -1,5 +1,6 @@
 """Synthetic behavioral checks for opt-in independent lifecycle replay."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -7,9 +8,13 @@ import numpy as np
 import pytest
 from quant_factory.wave4 import same_feed_mt5_parity as sfp
 from quant_factory.wave5.owner_same_feed_lifecycle import (
+    PHASE_INPUT_FIELDS,
     OneTicketLifecycle,
+    _verify_native_binding,
+    _verify_raw_preset_binding,
     phase_config,
     read_native_admissions,
+    read_native_observability,
     reconcile,
     reconcile_admissions,
 )
@@ -176,6 +181,25 @@ def test_admission_trace_reconciles_identity_and_exact_sizing_inputs(tmp_path):
     changed = reconcile_admissions([values], [{**values, "base_pct": 0.1606}])
     check(changed["verdict"] == "MISMATCH", "Base-risk drift must fail admission parity")
     check(changed["field_mismatches"] == {"base_pct": 1}, "Drift must identify the owning input")
+    report_resolution = reconcile_admissions(
+        [values],
+        [
+            {
+                **values,
+                "balance": values["balance"] + 0.01,
+                "equity": values["equity"] + 0.01,
+                "anchor": values["anchor"] + 0.01,
+                "margin_perlot": values["margin_perlot"] + 0.2,
+                "free_margin": values["free_margin"] + 200.0,
+                "mult": values["mult"] + 0.00001,
+            }
+        ],
+    )
+    check(
+        report_resolution["verdict"] == "PASS"
+        and report_resolution["decision_equivalent_count"] == 1,
+        "Report-resolution and nonbinding margin drift must remain decision-equivalent",
+    )
 
     shifted = reconcile_admissions([values], [{**values, "utc": values["utc"] + 20}])
     check(
@@ -218,6 +242,30 @@ def test_admission_trace_reconciles_identity_and_exact_sizing_inputs(tmp_path):
         )
         with pytest.raises(ValueError):
             read_native_admissions(trace)
+
+    duplicated = tmp_path / "OwnerQualificationEntriesDuplicate.csv"
+    duplicate_header = [*header, "lots"]
+    duplicate_values = [
+        str("E1_USDJPY_TOKYO" if key == "engine" else values[key])
+        for key in ("utc", "phase", "engine", *(header[3:]))
+    ]
+    duplicated.write_text(
+        ",".join(duplicate_header) + "\n" + ",".join([*duplicate_values, "999"]) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="columns drifted"):
+        read_native_admissions(duplicated)
+
+    for field, poison in (
+        ("base_pct", float("nan")),
+        ("phase", False),
+        ("utc", values["utc"] + 0.9),
+    ):
+        with pytest.raises(ValueError):
+            reconcile_admissions([{**values, field: poison}], [{**values}])
+
+    empty = reconcile_admissions([], [])
+    check(empty["verdict"] == "MISMATCH", "Empty admission evidence must not pass parity")
 
 
 def test_reconciliation_admission_gate_cannot_be_bypassed():
@@ -265,6 +313,271 @@ def test_reconciliation_admission_gate_cannot_be_bypassed():
         native_admissions=[],
     )
     check(rec["admission_gate_enabled"] and rec["verdict"] == "MISMATCH", "Missing native decision must fail")
+    rec = reconcile([p], dict(positions=[dict(p)], unclosed_remaining=0), [], [])
+    check(
+        not rec["admission_gate_enabled"] and rec["admission_reconciliation"]["verdict"] == "MISSING",
+        "Omitted admission evidence must be explicit",
+    )
+    check(rec["verdict"] == "MISMATCH", "Omitted admission evidence must fail parity")
+
+
+def test_reconciliation_accepts_native_cent_and_initial_bar_resolution():
+    p = dict(
+        position_id="1",
+        engine_id="E1_USDJPY_TOKYO",
+        symbol="USDJPY",
+        side="BUY",
+        entry_server_time="2024.01.02 05:00:00",
+        exit_server_time="2024.01.02 16:00:00",
+        entry_price=145.0,
+        exit_price=146.0,
+        sl_price=144.0,
+        lots=0.1,
+        net_pnl_usd=68.0,
+        commission_usd=-0.5,
+        swap_usd=0.0,
+    )
+    native = dict(positions=[{**p, "net_pnl_usd": 67.99}], unclosed_remaining=0)
+    admission = {
+        "utc": 1704178800,
+        "phase": 0,
+        "engine_id": "E1_USDJPY_TOKYO",
+        "balance": 10000.0,
+        "equity": 10000.0,
+        "anchor": 10000.0,
+        "capital": 10000.0,
+        "base_pct": 0.16,
+        "mult": 4.5,
+        "raw_loss": 200.0,
+        "sym_headroom": 1.75,
+        "factor_headroom": 2.0,
+        "free_margin": 10000.0,
+        "margin_perlot": 1000.0,
+        "minimum": 0.01,
+        "step": 0.01,
+        "maximum": 50.0,
+        "lots": 0.1,
+    }
+    py_event = {"utc": 1704146700, "event": "PHASE_STARTED", "phase": 0, "amount": 0, "cash": 0, "refund": 0}
+    native_event = {"utc": "1704146400", "event": "PHASE_STARTED", "phase": "0", "amount": "0", "cash": "0", "refund": "0"}
+    rec = reconcile(
+        [p],
+        native,
+        [py_event],
+        [native_event],
+        python_admissions=[admission],
+        native_admissions=[admission],
+    )
+    check(
+        rec["verdict"] == "PASS"
+        and rec["mismatched_trade_count"] == 0
+        and not rec["lifecycle_event_differences"],
+        "One-cent native report resolution and first-bar start must pass",
+    )
+    unclosed = reconcile(
+        [p],
+        dict(positions=[dict(p, net_pnl_usd=67.99)], unclosed_remaining=1),
+        [py_event],
+        [native_event],
+        python_admissions=[admission],
+        native_admissions=[admission],
+    )
+    check(unclosed["verdict"] == "MISMATCH", "A residual native open position must block parity")
+    shifted = reconcile(
+        [p],
+        native,
+        [py_event],
+        [{**native_event, "utc": "1704146399"}],
+        python_admissions=[admission],
+        native_admissions=[admission],
+    )
+    check(shifted["verdict"] == "MISMATCH", "A non-equivalent initial timestamp must fail")
+    beyond_cent = reconcile(
+        [p],
+        dict(positions=[{**p, "net_pnl_usd": 67.98}], unclosed_remaining=0),
+        [py_event],
+        [native_event],
+        python_admissions=[admission],
+        native_admissions=[admission],
+    )
+    check(beyond_cent["verdict"] == "MISMATCH", "A trade beyond native cent resolution must fail")
+
+
+def test_native_observability_rejects_schema_and_coverage_drift(tmp_path):
+    timing = tmp_path / "timing.csv"
+    deals = tmp_path / "deals.csv"
+    timing_columns = [
+        "signal_utc","process_utc","server_utc","tick_time","tick_msc","phase",
+        "engine","symbol","bid","ask","usdjpy_bid","usdjpy_ask","usdjpy_tick_loss",
+    ]
+    deal_columns = [
+        "utc","deal_msc","phase","position_id","entry_deal","deal","magic","symbol",
+        "entry_type","entry_price","exit_price","volume","quote_pnl","profit","commission",
+        "implied_rate","symbol_bid","symbol_ask","symbol_tick_loss","usdjpy_bid",
+        "usdjpy_ask","usdjpy_tick_loss","server_now","timer_utc",
+    ]
+    timing_row = [
+        "1704166120","1704166120","1704173320","1704173320","1704173320000","0",
+        "E1_USDJPY_TOKYO","USDJPY","145","145.002","145","145.002","0.68965517",
+    ]
+    deal_row = [
+        "1704218400","1704218400000","0","1","1","2","20261122","USDJPY","0",
+        "145","145.1","0.1","1","1","-0.5","145","145","145.002","1","145","145.002","0.68965517",
+        "1704218400","1704211200",
+    ]
+    timing.write_text(",".join(timing_columns) + "\n" + ",".join(timing_row) + "\n", encoding="utf-8")
+    deals.write_text(",".join(deal_columns) + "\n" + ",".join(deal_row) + "\n", encoding="utf-8")
+    admission = {
+        "utc": 1704166120,
+        "phase": 0,
+        "engine_id": "E1_USDJPY_TOKYO",
+    }
+    position = {
+        "position_id": "1",
+        "symbol": "USDJPY",
+        "magic": 20261122,
+        "side": "BUY",
+        "entry_price": 145.0,
+        "exit_price": 145.1,
+        "lots": 0.1,
+        "gross_pnl_usd": 1.0,
+        "commission_usd": -1.0,
+        "exit_utc_ts": 1704211200,
+    }
+    check(
+        len(read_native_observability(timing, deals, 1, [admission], [position])["deals"]) == 1,
+        "Valid trace must load",
+    )
+    with pytest.raises(ValueError, match="admission identity"):
+        read_native_observability(
+            timing,
+            deals,
+            1,
+            [{**admission, "engine_id": "E2_USDJPY_EXP80"}],
+            [position],
+        )
+    with pytest.raises(ValueError, match="position identity"):
+        read_native_observability(
+            timing,
+            deals,
+            1,
+            [admission],
+            [{**position, "position_id": "2"}],
+        )
+    with pytest.raises(ValueError, match="coverage"):
+        read_native_observability(timing, deals, 2, [admission], [position])
+    timing.write_text(",".join(timing_columns[:-1]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="columns"):
+        read_native_observability(timing, deals, 1, [admission], [position])
+
+
+def test_native_binding_rejects_effective_preset_mutation(tmp_path):
+    profile = "T3_BALANCED_EV"
+    folder = tmp_path / "native" / profile
+    includes = folder / "Include"
+    presets = tmp_path / "presets"
+    includes.mkdir(parents=True)
+    presets.mkdir()
+    paths = {
+        "protocol_sha256": folder.parent / "protocol.json",
+        "tester_ea_sha256": folder / "OwnerLifecycle.mq5",
+        "guard_sha256": includes / "Naqex_PropGuard.mqh",
+        "preset_sha256": presets / f"{profile}_P1_RESEARCH_ONLY.set",
+        "ini_sha256": folder / "tester.ini",
+        "signal_include_sha256": includes / "Naqex_Signals_7E.mqh",
+    }
+    for path in paths.values():
+        path.write_text("InpGuardEnableRedNews=false\nInpHardTotalOpenCeilingPct=3\n", encoding="utf-8")
+    registration = {key: sfp.sha256_file(path) for key, path in paths.items()}
+    (folder / "run-registration.json").write_text(json.dumps(registration), encoding="utf-8")
+    lifecycle = folder / "OwnerLifecycle.csv"
+    admissions = folder / "OwnerQualificationEntries.csv"
+    report = folder / "native_completed_actual.htm"
+    lifecycle.write_text("lifecycle", encoding="utf-8")
+    admissions.write_text("admissions", encoding="utf-8")
+    report.write_text("report", encoding="utf-8")
+    timing = folder / "OwnerAdmissionTiming.csv"
+    deals = folder / "OwnerDealTrace.csv"
+    timing.write_text("timing", encoding="utf-8")
+    deals.write_text("deals", encoding="utf-8")
+    result = {
+        "profile": profile,
+        "native_completed": True,
+        "audit": {"passed": True},
+        "raw_trace_sha256": sfp.sha256_file(lifecycle),
+        "raw_entry_sha256": sfp.sha256_file(admissions),
+        "admission_timing_sha256": sfp.sha256_file(timing),
+        "deal_trace_sha256": sfp.sha256_file(deals),
+    }
+    (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    delivery = {
+        "passed": True,
+        "native_not_replayed": True,
+        "rows": [
+            {
+                "profile": profile,
+                "correct_report": f"{profile}/native_completed_actual.htm",
+                "correct_report_sha256": sfp.sha256_file(report),
+            }
+        ],
+    }
+    (folder.parent / "delivery-audit.json").write_text(json.dumps(delivery), encoding="utf-8")
+
+    preset, _, loaded, outputs = _verify_native_binding(folder, presets, profile)
+    check(
+        preset == paths["preset_sha256"]
+        and loaded == registration
+        and outputs["result"] == result
+        and outputs["delivery_row"] == delivery["rows"][0],
+        "Exact native binding must load",
+    )
+
+    report.write_text("replaced-report", encoding="utf-8")
+    with pytest.raises(ValueError, match="corrected report binding"):
+        _verify_native_binding(folder, presets, profile)
+    report.write_text("report", encoding="utf-8")
+
+    missing_trace_receipt = dict(result)
+    missing_trace_receipt.pop("admission_timing_sha256")
+    (folder / "result.json").write_text(json.dumps(missing_trace_receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="admission_timing_sha256"):
+        _verify_native_binding(folder, presets, profile)
+    (folder / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+    preset.write_text(preset.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="preset_sha256"):
+        _verify_native_binding(folder, presets, profile)
+
+
+def test_raw_preset_binding_rejects_unmodeled_input_mutation(tmp_path, configs):
+    expected = configs[0]
+    values = {
+        input_name: str(getattr(expected, field))
+        for field, input_name in PHASE_INPUT_FIELDS.items()
+    }
+    values.update(
+        {
+            "InpGuardMaxDailyLossPct": str(expected.kill_daily_dd_pct),
+            "InpGuardMaxSymbolRiskPct": str(expected.max_symbol_risk_pct),
+            "InpContractSku": "source-metadata",
+            "InpMaxSlippagePointsFx": "20",
+        }
+    )
+    declared = tmp_path / "declared.set"
+    effective = tmp_path / "effective.set"
+    declared.write_text("\n".join(f"{key}={value}" for key, value in values.items()), encoding="utf-8")
+    effective.write_text(declared.read_text(encoding="utf-8"), encoding="utf-8")
+    _verify_raw_preset_binding(declared, effective, expected)
+
+    effective.write_text(
+        effective.read_text(encoding="utf-8").replace(
+            "InpMaxSlippagePointsFx=20",
+            "InpMaxSlippagePointsFx=21",
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="InpMaxSlippagePointsFx"):
+        _verify_raw_preset_binding(declared, effective, expected)
 
 
 @pytest.mark.parametrize(

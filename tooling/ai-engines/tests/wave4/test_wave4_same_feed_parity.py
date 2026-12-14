@@ -44,6 +44,37 @@ def _check(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def test_cent_rounding_matches_mt5_deal_half_cent() -> None:
+    _check(sfp.round_cent_half_up(2.5 * 0.51) == 1.28, "MT5 rounds a 1.275 deal side to 1.28")
+    _check(sfp.round_cent_half_up(-2.5 * 0.51) == -1.28, "Negative deal side must round away from zero")
+    _check(sfp.commission_side_usd(2.5, 0.59) == 1.48, "Commission multiplication must preserve decimal operands")
+    exact_index_profit = float(
+        (sfp.Decimal("17566.6") - sfp.Decimal("17548.3")) * sfp.Decimal("1.15")
+    )
+    _check(sfp.round_cent_half_up(exact_index_profit) == 21.05, "Half-cent index deals round away from zero")
+
+
+def test_tester_jpy_conversion_override_uses_cached_rate() -> None:
+    _check(
+        sfp.tick_value_loss_usd("EURJPY", usdjpy_bid=150.557, usdjpy_override=150.469204020389)
+        == 100.0 / 150.469204020389,
+        "Tester cached JPY conversion must not use the latest bid",
+    )
+
+
+def test_model1_flat_body_uses_previous_close_to_order_extremes() -> None:
+    _check(
+        sfp.model1_tick_sequence(150.468, 150.470, 150.460, 150.468, 150.468)
+        == (150.468, 150.460, 150.470, 150.468),
+        "Flat body opening at previous close must visit low first",
+    )
+    _check(
+        sfp.model1_tick_sequence(1.27855, 1.27895, 1.27841, 1.27855, 1.27856)
+        == (1.27855, 1.27895, 1.27841, 1.27855),
+        "Down-open flat body must visit high first",
+    )
+
+
 def _make_preset_cfg(
     *,
     initial_balance_usd: float = 10_000.0,
@@ -219,7 +250,10 @@ def test_broker_day_d1_aggregation_ny_plus_7_dst_and_mql5_sma_atr() -> None:
         atr_period=14,
     )
     _check(len(d1["d1_day_key"]) == 16, f"Expected 16 broker D1 bars, got {len(d1['d1_day_key'])}")
-    expected_prior_atr14 = float(np.mean(d1["tr"][:14]))
+    expected_prior_atr14 = 0.0
+    for value in d1["tr"][:14]:
+        expected_prior_atr14 += float(value)
+    expected_prior_atr14 /= 14.0
     _check(
         abs(float(d1["prior_atr14"][14]) - expected_prior_atr14) < 1e-12,
         f"Causal SMA(TR,14) mismatch: {d1['prior_atr14'][14]} != {expected_prior_atr14}",
