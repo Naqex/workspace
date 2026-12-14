@@ -45,10 +45,13 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import UTC, date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from html.parser import HTMLParser
+from numbers import Integral, Real
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 import numpy as np
@@ -178,7 +181,7 @@ FTMO_SYMBOL_SPECS: Final[dict[str, dict[str, Any]]] = {
         "quote_ccy": "USD",
         "base_ccy": "US100",
         "vol_min": 0.01,
-        "vol_max": 500.0,
+        "vol_max": 1000.0,
         "vol_step": 0.01,
         "comm_per_lot_side": 0.0,
         "margin_rate_100": 0.02,  # FTMO Standard Indices ~1:50 (2%)
@@ -263,9 +266,31 @@ def normalize_price_to_tick(px: float, tick_size: float, digits: int) -> float:
     return mql_round(val * scale) / scale
 
 
+def model1_tick_sequence(
+    opening: float,
+    high: float,
+    low: float,
+    closing: float,
+    previous_close: float,
+) -> tuple[float, float, float, float]:
+    """Reconstruct MT5 Model1 OHLC tick order, including flat-body tie direction."""
+    low_first = closing > opening or (closing == opening and opening >= previous_close)
+    return (opening, low, high, closing) if low_first else (opening, high, low, closing)
+
+
 def round_cent_half_up(x: float) -> float:
     """Round USD monetary amount to 0.01 half-away-from-zero matching MT5 accounting."""
-    return mql_round(x * 100.0) / 100.0
+    if not math.isfinite(x):
+        raise ValueError(f"round_cent_half_up expects finite float, got {x!r}")
+    return float(Decimal(str(x)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def commission_side_usd(rate_per_lot: float, lots: float) -> float:
+    """Round one Tester deal side without binary multiplication shifting half-cents."""
+    if not math.isfinite(rate_per_lot) or not math.isfinite(lots):
+        raise ValueError("commission_side_usd expects finite inputs")
+    amount = Decimal(str(rate_per_lot)) * Decimal(str(lots))
+    return float(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def compute_volume_digits(vol_step: float) -> int:
@@ -582,12 +607,17 @@ def build_broker_d1_from_m1(m1: Mapping[str, Any], *, atr_period: int = 14) -> d
     prev_c[1:] = d_close[:-1]
     tr = np.maximum(d_range, np.maximum(np.abs(d_high - prev_c), np.abs(d_low - prev_c)))
 
-    # Exact MQL5 iATR: rolling SMA(TR, atr_period)
+    # Exact MQL5 iATR: sequential double additions for each SMA window.
+    # `np.cumsum` subtraction changes the least significant bits and can cross a
+    # half-tick at exact ATR normalization boundaries.
     n_d = len(d_keys)
     atr_sma = np.full(n_d, np.nan, dtype=np.float64)
     if n_d >= atr_period:
-        cs = np.concatenate(([0.0], np.cumsum(tr)))
-        atr_sma[atr_period - 1 :] = (cs[atr_period:] - cs[:-atr_period]) / float(atr_period)
+        for end in range(atr_period - 1, n_d):
+            total = 0.0
+            for value in tr[end - atr_period + 1 : end + 1]:
+                total += float(value)
+            atr_sma[end] = total / float(atr_period)
 
     # Shift-1 causal lookup arrays indexed by current broker day `i`:
     prior_atr = np.full(n_d, np.nan, dtype=np.float64)
@@ -1012,15 +1042,26 @@ def accumulate_directional_factor(
     return (uL, uS, jL, jS, iL, iS)
 
 
-def tick_value_loss_usd(sym: str, *, usdjpy_bid: float, usdcad_bid: float = 1.35) -> float:
-    """Compute exact MT5 `SYMBOL_TRADE_TICK_VALUE_LOSS` in USD."""
+def tick_value_loss_usd(
+    sym: str,
+    *,
+    usdjpy_bid: float,
+    usdcad_bid: float = 1.35,
+    usdjpy_override: float | None = None,
+) -> float:
+    """Compute conversion from a synchronized USD conversion quote.
+
+    MT5 Tester `SYMBOL_TRADE_TICK_VALUE_LOSS` can differ when its symbol
+    metadata is newer than the independently replayed M1 conversion quote.
+    """
     spec = FTMO_SYMBOL_SPECS[sym]
     qccy = spec["quote_ccy"]
     tick_quote = float(spec["contract_size"]) * float(spec["tick_size"])
     if qccy == "USD":
         return tick_quote
     if qccy == "JPY":
-        return (tick_quote / usdjpy_bid) if usdjpy_bid > 0.0 else 0.0
+        rate = usdjpy_override if usdjpy_override is not None else usdjpy_bid
+        return (tick_quote / rate) if rate > 0.0 else 0.0
     if qccy == "CAD":
         return (tick_quote / usdcad_bid) if usdcad_bid > 0.0 else 0.0
     return tick_quote
@@ -1125,6 +1166,52 @@ def load_ftmo_m1_bundle(
     return bundle
 
 
+def _validate_lifecycle_action(action: Any) -> dict[str, Any]:
+    """Reject malformed controller updates before touching account state."""
+    if action is None:
+        return {}
+    if not isinstance(action, Mapping):
+        raise TypeError("Lifecycle action must be a mapping or None")
+    allowed = {"config", "balance", "anchor", "anchor_equity", "auto_kill_active",
+               "phase", "close_reason", "stop", "block"}
+    if set(action) - allowed:
+        raise ValueError("Unsupported lifecycle action field")
+    result = dict(action)
+    for key in ("balance", "anchor", "anchor_equity"):
+        if key in result:
+            value = result[key]
+            if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+                raise ValueError(f"Lifecycle {key} must be a finite real number")
+    for key in ("auto_kill_active", "stop", "block"):
+        if key in result and type(result[key]) is not bool:
+            raise ValueError(f"Lifecycle {key} must be bool")
+    if "phase" in result:
+        value = result["phase"]
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+            raise ValueError("Lifecycle phase must be a nonnegative integer")
+    if "close_reason" in result and (not isinstance(result["close_reason"], str) or not result["close_reason"].strip()):
+        raise ValueError("Lifecycle close_reason must be a nonempty string")
+    if "config" in result:
+        cfg = result["config"]
+        if not isinstance(cfg, PresetConfig):
+            raise TypeError("Lifecycle config must be PresetConfig")
+        for field in fields(cfg):
+            value = getattr(cfg, field.name)
+            if field.type in ("float", float):
+                if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value):
+                    raise ValueError(f"Lifecycle config {field.name} must be finite")
+            elif field.type in ("int", int):
+                if isinstance(value, bool) or not isinstance(value, Integral):
+                    raise ValueError(f"Lifecycle config {field.name} must be integer")
+            elif field.type in ("bool", bool) and type(value) is not bool:
+                raise ValueError(f"Lifecycle config {field.name} must be bool")
+            elif field.type in ("str", str) and not isinstance(value, str):
+                raise ValueError(f"Lifecycle config {field.name} must be string")
+        if cfg.initial_balance_usd <= 0 or cfg.leverage <= 0:
+            raise ValueError("Lifecycle config capital and leverage must be positive")
+    return result
+
+
 def simulate_v103_same_feed_m1(
     m1_bundle: Mapping[str, Mapping[str, Any]],
     cfg: PresetConfig,
@@ -1132,6 +1219,8 @@ def simulate_v103_same_feed_m1(
     *,
     from_date: str = "2024.01.02",
     to_date: str = "2024.12.31",
+    lifecycle_hook: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+    native_tester_tick_value_cache: bool = False,
 ) -> dict[str, Any]:
     """Run exact same-feed Python simulation of `Naqex_Master_Prop7E_v103.mq5` on MT5 `Model=1` M1 bars.
 
@@ -1147,6 +1236,12 @@ def simulate_v103_same_feed_m1(
 
     from_srv_ts = int(datetime.fromisoformat(from_date.replace(".", "-") + "T00:00:00+00:00").timestamp())
     to_srv_ts = int(datetime.fromisoformat(to_date.replace(".", "-") + "T00:00:00+00:00").timestamp())
+
+    # Optional offline controller receives only independently regenerated Python state.
+    lifecycle_stopped = False
+    lifecycle_phase: int | None = None
+    last_cycle_srv = from_srv_ts
+    last_cycle_utc = mt5_tester_now_utc(from_srv_ts, cfg.tester_utc_offset_h)
 
     news_index = RedNewsCalendarIndex(
         red_news_events,
@@ -1247,6 +1342,7 @@ def simulate_v103_same_feed_m1(
 
     open_positions: list[dict[str, Any]] = []
     closed_positions: list[dict[str, Any]] = []
+    admission_decisions: list[dict[str, Any]] = []
     next_pos_id = 1
     e7_basket: tuple[tuple[str, int], ...] = (
         ("USDJPY", 1),
@@ -1261,6 +1357,15 @@ def simulate_v103_same_feed_m1(
     cur_ask: dict[str, float] = {s: 0.0 for s in PORT_7E_SYMBOLS}
     cur_sp: dict[str, float] = {s: 0.0 for s in PORT_7E_SYMBOLS}
     cur_m1_idx: dict[str, int] = {s: -1 for s in PORT_7E_SYMBOLS}
+    tester_usdjpy_conversion: float | None = None
+
+    def _sizing_tick_value_loss_usd(sym: str) -> float:
+        return tick_value_loss_usd(
+            sym,
+            usdjpy_bid=cur_bid["USDJPY"],
+            usdcad_bid=cur_bid["USDCAD"],
+            usdjpy_override=tester_usdjpy_conversion if native_tester_tick_value_cache else None,
+        )
 
     def _unrealized_pnl_usd(pos: Mapping[str, Any]) -> float:
         s = pos["symbol"]
@@ -1277,7 +1382,13 @@ def simulate_v103_same_feed_m1(
         if qccy == "USD":
             return pnl_quote
         if qccy == "JPY":
-            conv = cur_ask["USDJPY"] if pnl_quote >= 0.0 else cur_bid["USDJPY"]
+            conv = (
+                tester_usdjpy_conversion
+                if native_tester_tick_value_cache and tester_usdjpy_conversion is not None
+                else cur_ask["USDJPY"]
+                if pnl_quote >= 0.0
+                else cur_bid["USDJPY"]
+            )
             return (pnl_quote / conv) if conv > 0.0 else 0.0
         return pnl_quote
 
@@ -1287,17 +1398,36 @@ def simulate_v103_same_feed_m1(
         lots = pos["lots"]
         sa = sym_arrays[s]
         diff = (close_px - pos["entry_price"]) if pos["is_buy"] else (pos["entry_price"] - close_px)
-        pnl_quote = diff * sa["contract_size"] * lots
+        decimal_diff = Decimal(str(close_px)) - Decimal(str(pos["entry_price"]))
+        if not pos["is_buy"]:
+            decimal_diff = -decimal_diff
+        pnl_quote_decimal = decimal_diff * Decimal(str(sa["contract_size"])) * Decimal(str(lots))
+        pnl_quote = float(pnl_quote_decimal)
         if sa["quote_ccy"] == "USD":
-            gross_usd = round_cent_half_up(pnl_quote)
+            gross_usd = float(pnl_quote_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         elif sa["quote_ccy"] == "JPY":
-            conv = cur_ask["USDJPY"] if pnl_quote >= 0.0 else cur_bid["USDJPY"]
+            conv = (
+                tester_usdjpy_conversion
+                if native_tester_tick_value_cache and tester_usdjpy_conversion is not None
+                else cur_ask["USDJPY"]
+                if pnl_quote >= 0.0
+                else cur_bid["USDJPY"]
+            )
             if s == "USDJPY":
                 conv = close_px
-            gross_usd = round_cent_half_up(pnl_quote / conv) if conv > 0.0 else 0.0
+            gross_usd = (
+                float(
+                    (pnl_quote_decimal / Decimal(str(conv))).quantize(
+                        Decimal("0.01"),
+                        rounding=ROUND_HALF_UP,
+                    )
+                )
+                if conv > 0.0
+                else 0.0
+            )
         else:
-            gross_usd = round_cent_half_up(pnl_quote)
-        comm_out = -round_cent_half_up(sa["comm_per_lot_side"] * lots) if sa["comm_per_lot_side"] > 0.0 else 0.0
+            gross_usd = float(pnl_quote_decimal.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        comm_out = -commission_side_usd(sa["comm_per_lot_side"], lots) if sa["comm_per_lot_side"] > 0.0 else 0.0
         bal = round_cent_half_up(bal + gross_usd + comm_out)
         if bal > peak_bal:
             peak_bal = bal
@@ -1340,6 +1470,38 @@ def simulate_v103_same_feed_m1(
                 "balance_after_exit": bal,
             }
         )
+        if lifecycle_hook is not None:
+            closed_positions[-1]["lifecycle_phase"] = pos["lifecycle_phase"]
+
+    def _lifecycle_cycle(event: str, srv_ts: int, now_utc: int) -> bool:
+        nonlocal cfg, bal, day_anchor_bal, day_anchor_eq, auto_kill_active
+        nonlocal lifecycle_stopped, lifecycle_phase, open_positions
+        if lifecycle_hook is None:
+            return False
+        state = {
+            "utc": now_utc, "server_ts": srv_ts, "reset_day": day_key,
+            "balance": bal, "equity": bal + sum(_unrealized_pnl_usd(p) for p in open_positions),
+            "anchor": day_anchor_bal, "anchor_equity": day_anchor_eq,
+            "positions": len(open_positions), "config": cfg, "phase": lifecycle_phase,
+            "entry": dict(open_positions[-1]) if event == "entry" else None,
+        }
+        action = _validate_lifecycle_action(lifecycle_hook(event, MappingProxyType(state)))
+        cfg = action.get("config", cfg)
+        bal = float(action.get("balance", bal))
+        day_anchor_bal = float(action.get("anchor", day_anchor_bal))
+        day_anchor_eq = float(action.get("anchor_equity", day_anchor_eq))
+        auto_kill_active = bool(action.get("auto_kill_active", auto_kill_active))
+        lifecycle_phase = action.get("phase", lifecycle_phase)
+        if action.get("close_reason"):
+            for p in open_positions:
+                px = cur_bid[p["symbol"]] if p["is_buy"] else cur_ask[p["symbol"]]
+                _close_position(p, px, srv_ts, now_utc, str(action["close_reason"]))
+            open_positions = []
+            _validate_lifecycle_action(lifecycle_hook(
+                "retired", MappingProxyType({**state, "balance": bal, "equity": bal, "positions": 0})
+            ))
+        lifecycle_stopped = bool(action.get("stop", lifecycle_stopped))
+        return bool(action.get("block", False)) or lifecycle_stopped
 
     def _compute_open_risk_state() -> tuple[float, float, float, float, float, float, float, dict[str, float]]:
         uL = uS = jL = jS = iL = iS = tot = 0.0
@@ -1349,7 +1511,7 @@ def simulate_v103_same_feed_m1(
         for p in open_positions:
             psym = p["symbol"]
             sa = sym_arrays[psym]
-            tv = tick_value_loss_usd(psym, usdjpy_bid=cur_bid["USDJPY"], usdcad_bid=cur_bid["USDCAD"])
+            tv = _sizing_tick_value_loss_usd(psym)
             if tv <= 0.0:
                 return (999.0, 999.0, 999.0, 999.0, 999.0, 999.0, 999.0, by_sym)
             rpct = (((p["sl_dist"] / sa["tick_size"]) * tv * p["lots"]) / bal) * 100.0
@@ -1487,7 +1649,7 @@ def simulate_v103_same_feed_m1(
         if allowed_risk <= 0.01:
             return
 
-        tv = tick_value_loss_usd(sym, usdjpy_bid=cur_bid["USDJPY"], usdcad_bid=cur_bid["USDCAD"])
+        tv = _sizing_tick_value_loss_usd(sym)
         if bal <= 0.0 or tv <= 0.0:
             return
         loss_per_lot = (sl_dist / sa["tick_size"]) * tv
@@ -1509,6 +1671,7 @@ def simulate_v103_same_feed_m1(
             eurusd_bid=cur_bid["EURUSD"] or 1.08,
             gbpusd_bid=cur_bid["GBPUSD"] or 1.27,
         )
+        margin_per_lot = req_margin / lots
         if free_margin <= 0.0 or req_margin <= 0.0:
             return
         max_allow_m = free_margin * 0.85
@@ -1524,7 +1687,33 @@ def simulate_v103_same_feed_m1(
         if actual_risk_pct > eff_head + 1e-6:
             return
 
-        comm_in = -round_cent_half_up(sa["comm_per_lot_side"] * lots) if sa["comm_per_lot_side"] > 0.0 else 0.0
+        admission_decisions.append(
+            {
+                "utc": int(now_utc),
+                "phase": lifecycle_phase,
+                "engine_id": engine_id,
+                "magic": magic,
+                "symbol": sym,
+                "side": "BUY" if is_buy else "SELL",
+                "balance": bal,
+                "equity": eq_now,
+                "anchor": day_anchor_bal,
+                "capital": cfg.initial_balance_usd,
+                "base_pct": base_risk_pct,
+                "mult": risk_mult,
+                "raw_loss": loss_per_lot,
+                "sym_headroom": sym_head,
+                "factor_headroom": fac_head,
+                "free_margin": free_margin,
+                "margin_perlot": margin_per_lot,
+                "minimum": sa["vol_min"],
+                "step": sa["vol_step"],
+                "maximum": sa["vol_max"],
+                "lots": lots,
+                "allowed_risk_pct": allowed_risk,
+            }
+        )
+        comm_in = -commission_side_usd(sa["comm_per_lot_side"], lots) if sa["comm_per_lot_side"] > 0.0 else 0.0
         bal = round_cent_half_up(bal + comm_in)
         open_positions.append(
             {
@@ -1545,6 +1734,9 @@ def simulate_v103_same_feed_m1(
                 "entry_risk_mult": risk_mult,
             }
         )
+        if lifecycle_hook is not None:
+            open_positions[-1]["lifecycle_phase"] = lifecycle_phase
+            _lifecycle_cycle("entry", srv_ts, now_utc)
         next_pos_id += 1
         traded_day[engine_idx] = sess_day_key
 
@@ -1582,12 +1774,14 @@ def simulate_v103_same_feed_m1(
 
     # Main MT5 Model=1 M1 bar -> 4-tick event loop
     for bi in range(n_bars):
+        if lifecycle_stopped:
+            break
         bar_srv_ts = int(uj_srv[bi])
         bar_utc_base = mt5_tester_now_utc(bar_srv_ts, cfg.tester_utc_offset_h)
         u_yr, u_mon, u_day, u_hr, mql_dow, utc_day, hel_off, ny_off, ny_day, is_us_half = _hour_info(bar_utc_base)
 
         # Fast-skip completely inactive rollover hours when flat (no box, no positions, no E4/E5/E7)
-        if not open_positions and (u_hr >= 21 or mql_dow in (0, 6)):
+        if lifecycle_hook is None and not open_positions and (u_hr >= 21 or mql_dow in (0, 6)):
             # Still update day anchor on Prague reset (22:00/23:00 UTC)
             rdk = _current_reset_day_key(bar_srv_ts, bar_utc_base, cfg.daily_reset_mode)
             if rdk != day_key:
@@ -1613,10 +1807,14 @@ def simulate_v103_same_feed_m1(
                 h_s = float(sym_high[s][ai])
                 l_s = float(sym_low[s][ai])
                 c_s = float(sym_close[s][ai])
-                if c_s >= o_s:
-                    sym_tick_prices[s] = (o_s, l_s, h_s, c_s)
-                else:
-                    sym_tick_prices[s] = (o_s, h_s, l_s, c_s)
+                previous_close = float(sym_close[s][ai - 1]) if ai > 0 else o_s
+                sym_tick_prices[s] = model1_tick_sequence(
+                    o_s,
+                    h_s,
+                    l_s,
+                    c_s,
+                    previous_close,
+                )
             else:
                 c_s = float(sym_close[s][ai])
                 sym_tick_prices[s] = (c_s, c_s, c_s, c_s)
@@ -1636,11 +1834,17 @@ def simulate_v103_same_feed_m1(
         for t_idx, sec_off in ((0, 0), (1, 20), (2, 40), (3, 59)):
             srv_ts = bar_srv_ts + sec_off
             now_utc = bar_utc_base + sec_off
+            last_cycle_srv, last_cycle_utc = srv_ts, now_utc
 
             for s in PORT_7E_SYMBOLS:
                 bpx = sym_tick_prices[s][t_idx]
                 cur_bid[s] = bpx
                 cur_ask[s] = round(bpx + cur_sp[s] * sym_pt[s], sym_dig[s]) if bpx > 0.0 else 0.0
+
+            if native_tester_tick_value_cache:
+                has_usdjpy_position = any(p["symbol"] == "USDJPY" for p in open_positions)
+                if has_usdjpy_position:
+                    tester_usdjpy_conversion = cur_bid["USDJPY"]
 
             # 1. Server-side SL triggers execute BEFORE OnTick()
             if open_positions:
@@ -1653,11 +1857,11 @@ def simulate_v103_same_feed_m1(
                     if p["is_buy"]:
                         if cur_bid[ps] > 0.0 and cur_bid[ps] <= sl_px:
                             hit = True
-                            fill_px = cur_bid[ps] if (t_idx == 0 and cur_bid[ps] < sl_px) else sl_px
+                            fill_px = sl_px
                     else:
                         if cur_ask[ps] > 0.0 and cur_ask[ps] >= sl_px:
                             hit = True
-                            fill_px = cur_ask[ps] if (t_idx == 0 and cur_ask[ps] > sl_px) else sl_px
+                            fill_px = sl_px
                     if hit:
                         _close_position(p, fill_px, srv_ts, now_utc, "SL")
                     else:
@@ -1672,6 +1876,11 @@ def simulate_v103_same_feed_m1(
                 day_anchor_bal = bal
                 day_anchor_eq = bal if cfg.daily_reset_mode == 1 else max(bal, eq_tmp)
                 auto_kill_active = False
+
+            if lifecycle_hook is not None and _lifecycle_cycle("before", srv_ts, now_utc):
+                if lifecycle_stopped:
+                    break
+                continue
 
             # 3. Equity & phase risk multiplier
             eq = bal + (sum(_unrealized_pnl_usd(p) for p in open_positions) if open_positions else 0.0)
@@ -1742,6 +1951,10 @@ def simulate_v103_same_feed_m1(
                     auto_kill_active = True
 
             if auto_kill_active or mql_dow in (0, 6):
+                if lifecycle_hook is not None:
+                    _lifecycle_cycle("after", srv_ts, now_utc)
+                    if lifecycle_stopped:
+                        break
                 continue
 
             # 5. CollectIntents() + ProcessIntentAtomicallyV103() in MQL5 order: E1->E2->E3->E6->E4->E5->E7
@@ -2020,10 +2233,18 @@ def simulate_v103_same_feed_m1(
                                 srv_ts=srv_ts, now_utc=now_utc, u_hr=u_hr, mql_dow=mql_dow,
                             )
 
+            if lifecycle_hook is not None:
+                _lifecycle_cycle("after", srv_ts, now_utc)
+                if lifecycle_stopped:
+                    break
+
     # Close any residual open position at end of test (matching MT5 Tester end-of-test close)
     if open_positions:
-        last_srv = int(uj_srv[-1]) + 59
-        last_utc = mt5_tester_now_utc(last_srv, cfg.tester_utc_offset_h)
+        last_srv = last_cycle_srv if lifecycle_hook is not None else int(uj_srv[-1]) + 59
+        last_utc = (
+            last_cycle_utc if lifecycle_hook is not None
+            else mt5_tester_now_utc(last_srv, cfg.tester_utc_offset_h)
+        )
         for p in list(open_positions):
             ps = p["symbol"]
             cpx = cur_bid[ps] if p["is_buy"] else cur_ask[ps]
@@ -2055,6 +2276,7 @@ def simulate_v103_same_feed_m1(
         "max_eq_dd_pct": round(max_eq_dd_pct, 3),
         "commission_total_usd": comm_tot,
         "swap_total_usd": 0.0,
+        "admission_decisions": admission_decisions,
         "positions": closed_positions,
     }
 
@@ -2823,7 +3045,7 @@ def _summarize_mt5_cached(mt5_data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _summarize_py_sim(sim: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in sim.items() if k != "positions"}
+    return {k: v for k, v in sim.items() if k not in ("positions", "admission_decisions")}
 
 
 def _compact_reconciliation(rec: Mapping[str, Any]) -> dict[str, Any]:
