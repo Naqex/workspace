@@ -6,6 +6,7 @@ import pytest
 from quant_factory.wave5 import build_wave5_owner_choices as choices
 
 
+@pytest.mark.local_cache
 def test_original_outcomes_prices_and_basket_scope() -> None:
     result = choices.build_analysis()
     assert len(result["singles"]) == 48
@@ -27,6 +28,7 @@ def test_original_outcomes_prices_and_basket_scope() -> None:
             assert Decimal(row["exact_fee_usd"]) * Decimal(str(result["fx"])) <= group["budget_m_vnd"] * 1000000
 
 
+@pytest.mark.local_cache
 def test_sale_interval_accounts_for_reduced_refunds() -> None:
     result = choices.build_analysis()
     balanced = next(
@@ -45,6 +47,7 @@ def test_sale_interval_accounts_for_reduced_refunds() -> None:
     assert balanced["sale_ev_usd_low"] - balanced["ev_usd"] < 35
 
 
+@pytest.mark.local_cache
 def test_modified_fee_catalog_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real_catalog = choices.AI_ENGINES / "configs/ssot/firms_catalog.json"
     catalog = json.loads(real_catalog.read_bytes())

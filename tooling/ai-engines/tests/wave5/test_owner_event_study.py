@@ -3,6 +3,7 @@ import pytest
 from quant_factory.wave5.run_owner_event_study import candidates, selected, summarize
 
 
+@pytest.mark.local_cache
 def test_census_mirrors_profiles_and_owner_cash_ceiling():
     rows = candidates()
     assert len(rows) == 306 and len({r["id"] for r in rows}) == 306

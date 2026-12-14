@@ -176,7 +176,7 @@ $rows = foreach($connected in @($false,$true)) { foreach($snapshot in @($false,$
 foreach($binding in @($false,$true)) { foreach($active in @($false,$true)) {
 foreach($ticket in @(0,42)) { foreach($history in @($false,$true)) {
 foreach($state in @(-1,0,1,2,3,4,5,6)) { foreach($fill in @($false,$true)) {
-[pscustomobject]@{connected=$connected;snapshot=$snapshot;binding=$binding;active=$active;ticket=$ticket;history=$history;state=$state;fill=$fill;resolution=[RecoveryOracle]::Resolve($connected,$snapshot,$binding,$active,[ulong]$ticket,$history,[long]$state,$fill)}
+[pscustomobject]@{connected=$connected;snapshot=$snapshot;binding=$binding;active=$active;ticket=$ticket;history=$history;state=$state;fill=$fill;resolution=[RecoveryOracle]::Resolve($connected,$snapshot,$binding,$active,[System.UInt64]$ticket,$history,[long]$state,$fill)}
 }}}}}}}}
 $binding = @([RecoveryOracle]::Bind(42,'server-A',42,'server-A'),
 [RecoveryOracle]::Bind(42,'server-A',42,'server-B'),
