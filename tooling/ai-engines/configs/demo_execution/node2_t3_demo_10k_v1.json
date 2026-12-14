@@ -1,0 +1,60 @@
+{
+  "schema": "naqex-node2-demo-execution-contract-v1",
+  "contract_id": "node2-t3-demo-10k-v1",
+  "account": {
+    "trade_mode": 0,
+    "currency": "USD",
+    "leverage": 100,
+    "capital_usd": 10000.0,
+    "identity_source": "signed_private_runtime_only",
+    "expected_login_sha256": "2a7f413133e1dfe1f74764c1276a66a25f4901b2545a9e2316733cf988886f01"
+  },
+  "strategy": {
+    "contract_sku": "OFFLINE_RESEARCH_T3_BALANCED_EV_P1",
+    "source_file": "Naqex_Master_Prop7E_v103.mq5",
+    "source_sha256": "e6b1b88be00a8470505c86dd1878664e08ce12d8e45203c05f733825f35c9ef5",
+    "preset_sha256": "1584c4ae48c8c7c023e7af976f75b7329614512b8c6fea817b094b1c6da2ff93",
+    "dry_run": false,
+    "guard_dry_run": false,
+    "shadow_compare": false,
+    "server_sl_required": true,
+    "max_symbol_risk_pct": 2.25,
+    "max_total_open_risk_pct": 3.0
+  },
+  "executor": {
+    "count": 1,
+    "max_run_seconds": 86400,
+    "lock_filename": "node2-t3-demo-executor.lock",
+    "lock_schema": "node2-demo-executor-lock-v2",
+    "mutex_name": "Global\\Naqex-Node2-T3-Demo-10K-v1",
+    "runtime_root": "C:\\Naqex\\ops\\node2-t3-demo",
+    "snapshot_max_age_seconds": 5,
+    "authorization_filename": "owner-demo-authorization.json",
+    "authorization_signature_filename": "owner-demo-authorization.json.sig",
+    "ci_receipt_filename": "ci-receipt.json",
+    "binary_manifest_filename": "binary-approval.json",
+    "binary_filename": "T3.ex5"
+  },
+  "approval": {
+    "signature_algorithm": "ssh-ed25519",
+    "signature_namespace": "naqex-node2-demo-authorization-v1",
+    "signer_identity": "naqex-node2-demo-owner",
+    "max_age_seconds": 86400,
+    "public_key_openssh": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMTvoHAmQ/2X0e/kp4tVLdhp3RbrLGCckOJHku8R+MBx naqex-node2-demo-owner"
+  },
+  "kill_flat": {
+    "required": true,
+    "manual_halt_enabled": true,
+    "max_close_wait_seconds": 300,
+    "terminal_stop_after_flat": true
+  },
+  "authority": {
+    "allow_real_account": false,
+    "holdout_rows_allowed": 0,
+    "spend_vnd_allowed": 0,
+    "requires_merged_policy_commit": true,
+    "merged_base_ref": "origin/codex/total-offensive-4",
+    "requires_green_ci": true,
+    "requires_owner_authorization": true
+  }
+}
