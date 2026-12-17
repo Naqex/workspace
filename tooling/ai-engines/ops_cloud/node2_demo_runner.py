@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import hashlib
 import hmac
 import importlib
@@ -17,10 +18,9 @@ import math
 import os
 import re
 import secrets
-import ctypes
-import subprocess
 import sys
 import time
+from ctypes import wintypes
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,13 +33,14 @@ try:
     from .node2_demo_execution import (
         DEFAULT_POLICY_PATH,
         DEMO_TRADE_MODE,
-        DemoAdmission,
         DemoAccountSnapshot,
+        DemoAdmission,
         DemoExecutionContractError,
         _finite,
         _metatester_processes,
         _mt5_files_root,
         _runtime_file,
+        _windows_process_ids,
         load_policy,
         release_executor_lock,
         validate_admission,
@@ -52,13 +53,14 @@ except ImportError:
     from node2_demo_execution import (  # type: ignore[no-redef]
         DEFAULT_POLICY_PATH,
         DEMO_TRADE_MODE,
-        DemoAdmission,
         DemoAccountSnapshot,
+        DemoAdmission,
         DemoExecutionContractError,
         _finite,
         _metatester_processes,
         _mt5_files_root,
         _runtime_file,
+        _windows_process_ids,
         load_policy,
         release_executor_lock,
         validate_admission,
@@ -888,79 +890,57 @@ def _flatten_all(
 
 
 def _terminal_processes() -> int:
-    if os.name != "nt":
-        raise DemoRunnerError("Node2 requires Windows")
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            (
-                "(Get-CimInstance Win32_Process -Filter "
-                "\"Name = 'terminal64.exe'\" | Measure-Object).Count"
-            ),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return int(result.stdout.strip() or "0")
+    return len(_process_ids({"terminal64.exe"}))
 
 
 def _graceful_close_terminal() -> None:
     if os.name != "nt":
         raise DemoRunnerError("Kill-flat terminal close requires Windows")
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            (
-                "$wshell=New-Object -ComObject WScript.Shell;"
-                "Get-CimInstance Win32_Process "
-                "-Filter \"Name = 'terminal64.exe'\" | "
-                "ForEach-Object { if($wshell.AppActivate($_.ProcessId)){"
-                "$wshell.SendKeys('%{F4}') }}; Start-Sleep -Milliseconds 1500"
-            ),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    pids = set(_process_ids({"terminal64.exe"}))
+    if not pids:
+        return
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(
+        ctypes.wintypes.BOOL,
+        ctypes.wintypes.HWND,
+        ctypes.wintypes.LPARAM,
     )
-    if result.returncode != 0:
-        raise DemoRunnerError("Kill-flat terminal close command failed")
+    user32.EnumWindows.argtypes = (
+        callback_type,
+        ctypes.wintypes.LPARAM,
+    )
+    user32.EnumWindows.restype = ctypes.wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = (
+        ctypes.wintypes.HWND,
+        ctypes.POINTER(ctypes.wintypes.DWORD),
+    )
+    user32.GetWindowThreadProcessId.restype = ctypes.wintypes.DWORD
+    user32.PostMessageW.argtypes = (
+        ctypes.wintypes.HWND,
+        ctypes.wintypes.UINT,
+        ctypes.wintypes.WPARAM,
+        ctypes.wintypes.LPARAM,
+    )
+    user32.PostMessageW.restype = ctypes.wintypes.BOOL
+    failed: list[int] = []
+
+    @callback_type
+    def close_window(window: int, _parameter: int) -> bool:
+        pid = ctypes.wintypes.DWORD()
+        user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        if pid.value in pids and not user32.PostMessageW(window, 0x0010, 0, 0):
+            failed.append(pid.value)
+        return True
+
+    if not user32.EnumWindows(close_window, 0) and not failed:
+        raise DemoRunnerError("Kill-flat terminal window enumeration failed")
+    if failed:
+        raise DemoRunnerError("Kill-flat terminal close request failed")
+    time.sleep(1.5)
 
 
 def _process_ids(names: set[str]) -> list[int]:
-    filters = ",".join(f"'{name}'" for name in sorted(names))
-    result = subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            (
-                f"$names=@({filters});"
-                "Get-CimInstance Win32_Process | "
-                "Where-Object { $names -contains $_.Name } | "
-                "Select-Object -ExpandProperty ProcessId | "
-                "ConvertTo-Json -Compress"
-            ),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    raw = result.stdout.strip()
-    if not raw:
-        return []
-    value = json.loads(raw)
-    return [int(value)] if isinstance(value, int) else [int(item) for item in value]
+    return _windows_process_ids(names)
 
 
 def _force_stop_processes(names: set[str]) -> list[int]:

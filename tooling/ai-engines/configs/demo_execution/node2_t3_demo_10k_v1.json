@@ -7,7 +7,7 @@
     "leverage": 100,
     "capital_usd": 10000.0,
     "identity_source": "signed_private_runtime_only",
-    "expected_login_sha256": "2a7f413133e1dfe1f74764c1276a66a25f4901b2545a9e2316733cf988886f01"
+    "expected_login_sha256": "5e8992e7f9e9f5c22259d14c387317426c39d63c89f1bb20fb088aa2e95c5b27"
   },
   "strategy": {
     "contract_sku": "NODE2_T3_DEMO_PAIRED_10K_P1_BOUND24H",

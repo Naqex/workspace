@@ -17,13 +17,13 @@ import re
 import stat
 import struct
 import subprocess
+from ctypes import wintypes
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 
 from quant_core.native_paths import PathGuard, read_bounded
-
 
 DEFAULT_POLICY_PATH = (
     Path(__file__).resolve().parents[1]
@@ -1283,27 +1283,103 @@ def _validate_staged_binary(
         raise DemoExecutionContractError("Staged approved binary changed after arm")
 
 
-def _metatester_processes() -> int:
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _windows_process_rows() -> tuple[tuple[int, str], ...]:
     if os.name != "nt":
         raise DemoExecutionContractError("Node2 process inventory requires Windows")
-    command = (
-        "(Get-CimInstance Win32_Process -Filter "
-        "\"Name = 'metatester64.exe'\" | Measure-Object).Count"
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    snapshot = kernel.CreateToolhelp32Snapshot
+    snapshot.argtypes = (
+        wintypes.DWORD,
+        wintypes.DWORD,
     )
-    result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-        check=True,
-        capture_output=True,
-        text=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    snapshot.restype = wintypes.HANDLE
+    first = kernel.Process32FirstW
+    first.argtypes = (
+        wintypes.HANDLE,
+        ctypes.POINTER(_PROCESSENTRY32W),
     )
+    first.restype = wintypes.BOOL
+    next_process = kernel.Process32NextW
+    next_process.argtypes = (
+        wintypes.HANDLE,
+        ctypes.POINTER(_PROCESSENTRY32W),
+    )
+    next_process.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = snapshot(0x00000002, 0)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    rows: list[tuple[int, str]] = []
+    entry = _PROCESSENTRY32W()
+    entry.dwSize = ctypes.sizeof(entry)
     try:
-        count = int(result.stdout.strip() or "0")
-    except ValueError as exc:
-        raise DemoExecutionContractError("MetaTester process inventory was invalid") from exc
-    if count < 0:
-        raise DemoExecutionContractError("MetaTester process inventory was invalid")
-    return count
+        if not first(handle, ctypes.byref(entry)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        while True:
+            rows.append((int(entry.th32ProcessID), str(entry.szExeFile)))
+            if next_process(handle, ctypes.byref(entry)):
+                continue
+            error = ctypes.get_last_error()
+            if error != 18:
+                raise ctypes.WinError(error)
+            break
+    finally:
+        kernel.CloseHandle(handle)
+    return tuple(rows)
+
+
+def _windows_process_ids(names: set[str]) -> list[int]:
+    if (
+        not names
+        or any(
+            not isinstance(name, str)
+            or not name
+            or "\\" in name
+            or "/" in name
+            or Path(name).name != name
+            for name in names
+        )
+    ):
+        raise DemoExecutionContractError("Windows process names are invalid")
+    expected = {name.casefold() for name in names}
+    result: list[int] = []
+    rows = _windows_process_rows()
+    if not isinstance(rows, tuple):
+        raise DemoExecutionContractError("Windows process inventory was invalid")
+    for row in rows:
+        if (
+            not isinstance(row, tuple)
+            or len(row) != 2
+            or type(row[0]) is not int
+            or row[0] < 0
+            or not isinstance(row[1], str)
+        ):
+            raise DemoExecutionContractError("Windows process inventory row was invalid")
+        if row[0] > 0 and row[1].casefold() in expected:
+            result.append(row[0])
+    if len(result) != len(set(result)):
+        raise DemoExecutionContractError("Windows process inventory contained duplicate PIDs")
+    return sorted(result)
+
+
+def _metatester_processes() -> int:
+    return len(_windows_process_ids({"metatester64.exe"}))
 
 
 def _collect_mt5_arm_snapshot(
