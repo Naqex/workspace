@@ -773,20 +773,25 @@ def _verify_policy_commit(
         relative = policy_path.resolve().relative_to(REPO_ROOT).as_posix()
     except ValueError as exc:
         raise _DemoPolicyRepositoryUnavailable from exc
-    subprocess.run(
-        ["git", "merge-base", "--is-ancestor", commit_oid, base_ref],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    committed = subprocess.run(
-        ["git", "show", f"{commit_oid}:{relative}"],
-        cwd=REPO_ROOT,
-        check=True,
-        capture_output=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).stdout
+    if not (REPO_ROOT / ".git").exists():
+        raise _DemoPolicyRepositoryUnavailable
+    try:
+        subprocess.run(
+            ["git", "merge-base", "--is-ancestor", commit_oid, base_ref],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        committed = subprocess.run(
+            ["git", "show", f"{commit_oid}:{relative}"],
+            cwd=REPO_ROOT,
+            check=True,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except FileNotFoundError as exc:
+        raise _DemoPolicyRepositoryUnavailable from exc
     if committed != expected_policy_bytes:
         raise DemoExecutionContractError("Merged policy bytes differ from the arm request")
     return commit_oid
