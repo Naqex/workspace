@@ -1,0 +1,75 @@
+{
+  "schema": "naqex-node2-demo-execution-contract-v1",
+  "contract_id": "node2-t3-demo-10k-v1",
+  "account": {
+    "trade_mode": 0,
+    "currency": "USD",
+    "leverage": 100,
+    "capital_usd": 10000.0,
+    "identity_source": "signed_private_runtime_only",
+    "expected_login_sha256": "5e8992e7f9e9f5c22259d14c387317426c39d63c89f1bb20fb088aa2e95c5b27"
+  },
+  "strategy": {
+    "contract_sku": "NODE2_T3_DEMO_PAIRED_10K_P1_BOUND24H",
+    "signal_source_file": "Naqex_Master_Prop7E_v103.mq5",
+    "signal_source_sha256": "e6b1b88be00a8470505c86dd1878664e08ce12d8e45203c05f733825f35c9ef5",
+    "source_file": "Naqex_Master_Prop7E_v103_Node2_DemoBridge.mq5",
+    "source_sha256": "52258217162be81a4c8366b4da45a50e2b2468f7492e68534cd034810d7430c6",
+    "research_preset_sha256": "1584c4ae48c8c7c023e7af976f75b7329614512b8c6fea817b094b1c6da2ff93",
+    "research_preset_file": "T3_BALANCED_EV_P1_RESEARCH_REFERENCE.set",
+    "research_reference_sha256": "5d64b777ebe6fe84bd34dda24cb61d17689255f3dfdd291ed09821ba36d935fa",
+    "preset_file": "T3_BALANCED_EV_P1_NODE2_DEMO.set",
+    "preset_sha256": "34464f67c87a8f94b0a5a8b2c7a548f2eb6f2376ef7a93e184828f7371f1d524",
+    "dry_run": false,
+    "guard_dry_run": false,
+    "shadow_compare": false,
+    "runner_bridge": true,
+    "server_sl_required": true,
+    "max_symbol_risk_pct": 2.25,
+    "max_total_open_risk_pct": 3.0
+  },
+  "executor": {
+    "count": 1,
+    "max_run_seconds": 86400,
+    "lock_filename": "node2-t3-demo-executor.lock",
+    "lock_schema": "node2-demo-executor-lock-v2",
+    "mutex_name": "Global\\Naqex-Node2-T3-Demo-10K-v1",
+    "runtime_root": "C:\\Naqex\\ops\\node2-t3-demo",
+    "mt5_files_root": "C:\\Naqex\\mt5\\MQL5\\Files",
+    "snapshot_max_age_seconds": 5,
+    "authorization_filename": "owner-demo-authorization.json",
+    "authorization_signature_filename": "owner-demo-authorization.json.sig",
+    "bridge_source_filename": "Naqex_Master_Prop7E_v103_Node2_DemoBridge.mq5",
+    "preset_filename": "T3_BALANCED_EV_P1_NODE2_DEMO.set",
+    "policy_receipt_filename": "policy-merge-receipt.json",
+    "ci_receipt_filename": "ci-receipt.json",
+    "binary_manifest_filename": "binary-approval.json",
+    "binary_filename": "T3.ex5",
+    "intent_filename": "NODE2_T3_DEMO_INTENTS.csv",
+    "producer_key_filename": "NODE2_T3_DEMO_PRODUCER.key",
+    "heartbeat_filename": "node2-t3-demo-heartbeat.json",
+    "tca_filename": "node2-t3-demo-tca.jsonl"
+  },
+  "approval": {
+    "signature_algorithm": "ssh-ed25519",
+    "signature_namespace": "naqex-node2-demo-authorization-v1",
+    "signer_identity": "naqex-node2-demo-owner",
+    "max_age_seconds": 86400,
+    "public_key_openssh": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMTvoHAmQ/2X0e/kp4tVLdhp3RbrLGCckOJHku8R+MBx naqex-node2-demo-owner"
+  },
+  "kill_flat": {
+    "required": true,
+    "manual_halt_enabled": true,
+    "max_close_wait_seconds": 300,
+    "terminal_stop_after_flat": true
+  },
+  "authority": {
+    "allow_real_account": false,
+    "holdout_rows_allowed": 0,
+    "spend_vnd_allowed": 0,
+    "requires_merged_policy_commit": true,
+    "merged_base_ref": "origin/codex/total-offensive-4",
+    "requires_green_ci": true,
+    "requires_owner_authorization": true
+  }
+}
