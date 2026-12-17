@@ -5,8 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-from ops_cloud import build_node2_demo_bundle
+from ops_cloud import build_node2_demo_bundle, node2_demo_runner
 from ops_cloud.node2_demo_execution import (
     DemoAccountSnapshot,
     DemoExecutionContractError,
@@ -14,15 +13,14 @@ from ops_cloud.node2_demo_execution import (
 )
 from ops_cloud.node2_demo_runner import (
     DemoRunnerError,
+    _commit_cursor,
     _execute_intent,
     _read_new_intents,
-    _commit_cursor,
     _send_broker_request,
     _verify_kill_flat,
     parse_intent,
     prearm_once,
 )
-
 
 POLICY_PATH = (
     Path(__file__).resolve().parents[2]
@@ -147,6 +145,22 @@ def policy_copy(tmp_path):
         b"a" * 64
     )
     return policy_path, policy
+
+
+def test_process_counts_use_native_exact_snapshot(monkeypatch):
+    calls = []
+
+    def snapshot(names):
+        calls.append(names)
+        if names == {"terminal64.exe"}:
+            return [77]
+        if names == {"metatester64.exe"}:
+            return []
+        raise AssertionError(f"unexpected process names: {names}")
+
+    monkeypatch.setattr(node2_demo_runner, "_windows_process_ids", snapshot)
+    assert node2_demo_runner._terminal_processes() == 1
+    assert calls == [{"terminal64.exe"}]
 
 
 def valid_row(policy):

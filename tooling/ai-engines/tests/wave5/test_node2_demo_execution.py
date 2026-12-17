@@ -6,21 +6,22 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import ops_cloud.node2_demo_execution as node2_demo_execution
 import pytest
-
 from ops_cloud.node2_demo_execution import (
     BrokerAdmissionSnapshot,
     DemoAccountSnapshot,
     DemoAdmission,
     DemoExecutionContractError,
     OwnerDemoAuthorization,
+    _metatester_processes,
+    _windows_process_ids,
     directional_factor_keys,
     release_executor_lock,
     validate_admission,
     validate_arm,
     validate_kill_flat,
 )
-
 
 POLICY_PATH = (
     Path(__file__).resolve().parents[2]
@@ -29,6 +30,41 @@ POLICY_PATH = (
 COMMIT_OID = "b" * 40
 EXPECTED_LOGIN = 12345678
 EXPECTED_SERVER = "FTMO-Demo"
+
+
+def test_policy_binds_owner_approved_replacement_demo_login():
+    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+    approved = hashlib.sha256(b"1515625902").hexdigest()
+    retired = hashlib.sha256(b"1515526658").hexdigest()
+    assert policy["account"]["expected_login_sha256"] == approved
+    assert policy["account"]["expected_login_sha256"] != retired
+
+
+def test_windows_process_ids_require_complete_exact_inventory(monkeypatch):
+    rows = (
+        (101, "terminal64.exe"),
+        (202, "MetaTester64.EXE"),
+        (303, "terminal64.exe.backup"),
+    )
+    monkeypatch.setattr(
+        node2_demo_execution,
+        "_windows_process_rows",
+        lambda: rows,
+    )
+    assert _windows_process_ids(
+        {"terminal64.exe", "metatester64.exe"}
+    ) == [101, 202]
+    assert _metatester_processes() == 1
+    with pytest.raises(DemoExecutionContractError, match="process names"):
+        _windows_process_ids({"../terminal64.exe"})
+
+    monkeypatch.setattr(
+        node2_demo_execution,
+        "_windows_process_rows",
+        lambda: ((101, "terminal64.exe"), (101, "terminal64.exe")),
+    )
+    with pytest.raises(DemoExecutionContractError, match="duplicate PIDs"):
+        _windows_process_ids({"terminal64.exe"})
 
 
 @pytest.fixture(scope="module")
