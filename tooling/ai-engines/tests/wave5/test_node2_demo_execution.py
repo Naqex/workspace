@@ -67,6 +67,87 @@ def test_windows_process_ids_require_complete_exact_inventory(monkeypatch):
         _windows_process_ids({"terminal64.exe"})
 
 
+def test_policy_commit_verification_degrades_only_without_repository(
+    tmp_path,
+    monkeypatch,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    policy_path = repo / "policy.json"
+    policy_path.write_bytes(b"{}")
+    monkeypatch.setattr(node2_demo_execution, "REPO_ROOT", repo)
+    with pytest.raises(node2_demo_execution._DemoPolicyRepositoryUnavailable):
+        node2_demo_execution._verify_policy_commit(
+            policy_path,
+            COMMIT_OID,
+            base_ref="origin/codex/total-offensive-4",
+            expected_policy_bytes=b"{}",
+        )
+
+    (repo / ".git").mkdir()
+    monkeypatch.setattr(
+        node2_demo_execution.subprocess,
+        "run",
+        lambda *args, **kwargs: (_ for _ in ()).throw(FileNotFoundError("git")),
+    )
+    with pytest.raises(node2_demo_execution._DemoPolicyRepositoryUnavailable):
+        node2_demo_execution._verify_policy_commit(
+            policy_path,
+            COMMIT_OID,
+            base_ref="origin/codex/total-offensive-4",
+            expected_policy_bytes=b"{}",
+        )
+
+    def fail_merge(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, args[0])
+
+    monkeypatch.setattr(node2_demo_execution.subprocess, "run", fail_merge)
+    with pytest.raises(subprocess.CalledProcessError):
+        node2_demo_execution._verify_policy_commit(
+            policy_path,
+            COMMIT_OID,
+            base_ref="origin/codex/total-offensive-4",
+            expected_policy_bytes=b"{}",
+        )
+
+    calls = 0
+
+    def fail_show(args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(node2_demo_execution.subprocess, "run", fail_show)
+    with pytest.raises(subprocess.CalledProcessError):
+        node2_demo_execution._verify_policy_commit(
+            policy_path,
+            COMMIT_OID,
+            base_ref="origin/codex/total-offensive-4",
+            expected_policy_bytes=b"{}",
+        )
+
+    responses = iter(
+        (
+            subprocess.CompletedProcess([], 0, stdout=b""),
+            subprocess.CompletedProcess([], 0, stdout=b'{"drift":true}'),
+        )
+    )
+    monkeypatch.setattr(
+        node2_demo_execution.subprocess,
+        "run",
+        lambda *args, **kwargs: next(responses),
+    )
+    with pytest.raises(DemoExecutionContractError, match="differ"):
+        node2_demo_execution._verify_policy_commit(
+            policy_path,
+            COMMIT_OID,
+            base_ref="origin/codex/total-offensive-4",
+            expected_policy_bytes=b"{}",
+        )
+
+
 @pytest.fixture(scope="module")
 def owner_keypair(tmp_path_factory):
     root = tmp_path_factory.mktemp("demo-owner-keys")
