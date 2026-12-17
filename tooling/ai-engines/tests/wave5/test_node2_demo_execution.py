@@ -14,6 +14,7 @@ from ops_cloud.node2_demo_execution import (
     DemoAdmission,
     DemoExecutionContractError,
     OwnerDemoAuthorization,
+    directional_factor_keys,
     release_executor_lock,
     validate_admission,
     validate_arm,
@@ -185,6 +186,10 @@ def prepare_runtime(
     policy_path, policy = policy_document(tmp_path, public)
     root = Path(policy["executor"]["runtime_root"])
     root.mkdir(parents=True)
+    preset_source = POLICY_PATH.parent / policy["executor"]["preset_filename"]
+    (root / policy["executor"]["preset_filename"]).write_bytes(
+        preset_source.read_bytes()
+    )
     binary = root / policy["executor"]["binary_filename"]
     binary.write_bytes(b"approved-demo-binary")
     binary_sha = hashlib.sha256(binary.read_bytes()).hexdigest()
@@ -203,6 +208,28 @@ def prepare_runtime(
     ci_path = root / policy["executor"]["ci_receipt_filename"]
     ci_path.write_bytes(canonical(ci_value(**(ci_changes or {}))))
     ci_sha = hashlib.sha256(ci_path.read_bytes()).hexdigest()
+    policy_receipt = root / policy["executor"]["policy_receipt_filename"]
+    policy_receipt.write_bytes(
+        canonical(
+            {
+                "schema": "node2-t3-demo-policy-merge-receipt-v1",
+                "policy_commit_sha256": COMMIT_OID,
+                "base_ref": policy["authority"]["merged_base_ref"],
+                "merged_into_base": True,
+                "policy_sha256": hashlib.sha256(
+                    policy_path.read_bytes()
+                ).hexdigest(),
+                "policy_path": (
+                    "tooling/ai-engines/configs/demo_execution/"
+                    "node2_t3_demo_10k_v1.json"
+                ),
+                "verified_utc": datetime.now(UTC).isoformat(),
+            }
+        )
+    )
+    policy_receipt_sha = hashlib.sha256(
+        policy_receipt.read_bytes()
+    ).hexdigest()
     issued = datetime.now(UTC) - timedelta(seconds=2)
     authorization_value = {
         "schema": "node2-t3-demo-owner-authorization-v1",
@@ -211,6 +238,7 @@ def prepare_runtime(
         "expected_server": EXPECTED_SERVER,
         "policy_sha256": hashlib.sha256(policy_path.read_bytes()).hexdigest(),
         "policy_commit_sha256": COMMIT_OID,
+        "policy_receipt_sha256": policy_receipt_sha,
         "source_sha256": policy["strategy"]["source_sha256"],
         "preset_sha256": policy["strategy"]["preset_sha256"],
         "binary_sha256": binary_sha,
@@ -578,3 +606,11 @@ def test_kill_flat_requires_stopped_flat_and_no_terminal():
         values.update(changed)
         with pytest.raises(DemoExecutionContractError):
             validate_kill_flat(**values)
+
+
+def test_factor_cluster_bindings_include_cross_symbol_correlations():
+    assert "JPY_SHORT" in directional_factor_keys("USDJPY", "BUY")
+    assert "JPY_SHORT" in directional_factor_keys("EURJPY", "BUY")
+    assert "USD_LONG" in directional_factor_keys("USDCAD", "BUY")
+    assert "USD_LONG" in directional_factor_keys("GBPUSD", "SELL")
+    assert "INDEX_LONG" in directional_factor_keys("US100.cash", "BUY")

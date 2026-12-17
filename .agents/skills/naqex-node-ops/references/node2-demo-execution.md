@@ -45,6 +45,29 @@ execution grant and does not authorize another host, strategy, account, or
 8. Persist TCA and admission traces in `.runtime/`; never put account login,
    password, IP, or raw secret into tracked artifacts.
 
+## Pinned owner runner
+
+The execution preset is
+`tooling/ai-engines/configs/demo_execution/T3_BALANCED_EV_P1_NODE2_DEMO.set`.
+It is generated from the tracked research reference with deterministic
+`build_node2_demo_bundle.py`; only dry-run/shadow/runner metadata changes.
+The matching EA bridge is
+`Naqex_Master_Prop7E_v103_Node2_DemoBridge.mq5`: with the bridge preset loaded,
+`OnInit()` fails unless the Node2 runner bridge is enabled, and every intent is
+written to `NODE2_T3_DEMO_INTENTS.csv` before the EA's trade branch returns
+without calling `Buy` or `Sell`.
+
+`ops_cloud/node2_demo_runner.py` is the only order-capable process. It must run
+in the logged-in Session 1 as one Scheduled Task, first in `--prearm-watch`
+mode with Algo OFF. The watcher requires a fresh direct MT5 Demo snapshot,
+the pinned bridge/preset hashes, zero positions/orders and MetaTester 0, and
+writes `node2-t3-demo-heartbeat.json`. In `--run` mode, each cursor-committed
+intent is checked by `validate_admission()` immediately before the single
+`order_send` call; a missing/bypassed admission and duplicate/replaced intent
+cursor fail closed. Run mode also writes `node2-t3-demo-tca.jsonl`, flattens
+all positions/orders, closes the MT5 process, and requires a zero-process
+kill-flat receipt before releasing the executor lease.
+
 ## Mandatory fail-closed outcomes
 
 Reject the arm for Live/Real mode, wrong login/server, wrong currency/leverage,

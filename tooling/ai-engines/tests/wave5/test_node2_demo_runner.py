@@ -1,0 +1,487 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from ops_cloud import build_node2_demo_bundle
+from ops_cloud.node2_demo_execution import (
+    DemoAccountSnapshot,
+    DemoExecutionContractError,
+    load_policy,
+)
+from ops_cloud.node2_demo_runner import (
+    DemoRunnerError,
+    _execute_intent,
+    _read_new_intents,
+    _commit_cursor,
+    _send_broker_request,
+    _verify_kill_flat,
+    parse_intent,
+    prearm_once,
+)
+
+
+POLICY_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "configs/demo_execution/node2_t3_demo_10k_v1.json"
+)
+LOGIN = 12345678
+
+
+class NamedTuple:
+    def __init__(self, **values):
+        self.values = values
+        for key, value in values.items():
+            setattr(self, key, value)
+
+    def _asdict(self):
+        return dict(self.values)
+
+
+class FakeSdk:
+    TRADE_ACTION_DEAL = 1
+    ORDER_TYPE_BUY = 0
+    ORDER_TYPE_SELL = 1
+    ORDER_TIME_GTC = 0
+    ORDER_FILLING_IOC = 1
+    ORDER_FILLING_RETURN = 2
+    ORDER_FILLING_FOK = 0
+    TRADE_RETCODE_DONE = 10009
+    TRADE_RETCODE_DONE_PARTIAL = 10010
+
+    def __init__(
+        self,
+        *,
+        trade_mode=0,
+        login=LOGIN,
+        terminal_trade_allowed=False,
+    ):
+        self.trade_mode = trade_mode
+        self.login = login
+        self.terminal_trade_allowed = terminal_trade_allowed
+        self.sent = []
+
+    def initialize(self):
+        return True
+
+    def shutdown(self):
+        return True
+
+    def account_info(self):
+        return NamedTuple(
+            login=self.login,
+            server="FTMO-Demo",
+            trade_mode=self.trade_mode,
+            currency="USD",
+            leverage=100,
+            balance=10000.0,
+            equity=10000.0,
+            margin_free=10000.0,
+        )
+
+    def terminal_info(self):
+        return NamedTuple(
+            connected=True,
+            trade_allowed=self.terminal_trade_allowed,
+        )
+
+    def positions_get(self):
+        return ()
+
+    def orders_get(self):
+        return ()
+
+    def symbol_info(self, symbol):
+        return NamedTuple(
+            filling_mode=2,
+            point=0.001,
+            volume_min=0.01,
+            volume_step=0.01,
+            volume_max=50.0,
+        )
+
+    def symbol_info_tick(self, symbol):
+        return NamedTuple(
+            bid=149.999,
+            ask=150.001,
+            time_msc=int(__import__("time").time() * 1000),
+        )
+
+    def order_send(self, request):
+        self.sent.append(dict(request))
+        return NamedTuple(
+            retcode=self.TRADE_RETCODE_DONE,
+            comment="DONE",
+            price=request["price"] if "price" in request else 0.0,
+            order=len(self.sent),
+            deal=len(self.sent),
+        )
+
+    def order_calc_profit(self, *args):
+        return 100.0 if len(args) == 5 else -1.0
+
+    def history_deals_get(self, *args):
+        return ()
+
+
+def policy_copy(tmp_path):
+    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+    policy["executor"]["runtime_root"] = str(tmp_path / "runtime")
+    policy["account"]["expected_login_sha256"] = hashlib.sha256(
+        str(LOGIN).encode("ascii")
+    ).hexdigest()
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps(policy, indent=2), encoding="utf-8")
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    for name in ("bridge_source_filename", "preset_filename"):
+        source = POLICY_PATH.parent / policy["executor"][name]
+        (runtime / policy["executor"][name]).write_bytes(source.read_bytes())
+    (runtime / policy["executor"]["binary_filename"]).write_bytes(
+        b"prearm-demo-binary"
+    )
+    (runtime / policy["executor"]["producer_key_filename"]).write_bytes(
+        b"a" * 64
+    )
+    return policy_path, policy
+
+
+def valid_row(policy):
+    return {
+        "utc_ts": "1797247200",
+        "account_login": str(LOGIN),
+        "intent_id": "intent-E1-000001",
+        "engine_id": "E1_USDJPY_TOKYO",
+        "magic": "20261120",
+        "symbol": "USDJPY",
+        "side": "BUY",
+        "sl_price": "149.5",
+        "base_risk_pct": "0.16",
+        "risk_mult": "4.5",
+        "proposed_lots": "0.20",
+        "signal_price": "150.0",
+        "allowed_risk_pct": "0.72",
+        "tick_lag_ms": "10",
+        "contract_sku": policy["strategy"]["contract_sku"],
+        "producer_auth": "0" * 64,
+    }
+
+
+def sign_row(row, key=b"a" * 64):
+    payload = "|".join(
+        (
+            row["utc_ts"],
+            row["account_login"],
+            row["intent_id"],
+            row["engine_id"],
+            row["magic"],
+            row["symbol"],
+            row["side"],
+            row["sl_price"],
+            row["base_risk_pct"],
+            row["risk_mult"],
+            row["proposed_lots"],
+            row["signal_price"],
+            row["allowed_risk_pct"],
+            row["tick_lag_ms"],
+            row["contract_sku"],
+        )
+    )
+    return {
+        **row,
+        "producer_auth": hashlib.sha256(
+            key + b"|" + payload.encode("utf-8")
+        ).hexdigest(),
+    }
+
+
+def test_prearm_heartbeat_is_readonly_and_pin_bound(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    sdk = FakeSdk()
+    receipt = prearm_once(policy_path, sdk=sdk)
+    assert receipt["mode"] == "PREARM_READ_ONLY"
+    assert receipt["armed"] is False
+    assert receipt["order_send_count"] == 0
+    assert receipt["pins"]["preset_sha256"] == policy["strategy"]["preset_sha256"]
+    assert sdk.sent == []
+
+
+def test_prearm_rejects_stale_snapshot_and_live_account(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    with pytest.raises(
+        (DemoRunnerError, DemoExecutionContractError),
+        match="Demo",
+    ):
+        prearm_once(policy_path, sdk=FakeSdk(trade_mode=2))
+
+    stale = DemoAccountSnapshot.from_mapping(
+        {
+            "actual_login": LOGIN,
+            "actual_server": "FTMO-Demo",
+            "trade_mode": 0,
+            "currency": "USD",
+            "leverage": 100,
+            "balance_usd": 10000.0,
+            "equity_usd": 10000.0,
+            "terminal_connected": True,
+            "terminal_trade_allowed": False,
+            "positions": 0,
+            "orders": 0,
+            "captured_utc": "2000-01-01T00:00:00+00:00",
+            "metatester_processes": 0,
+        }
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._collect_runtime_snapshot",
+        lambda *args, **kwargs: stale,
+    )
+    with pytest.raises(DemoRunnerError, match="5s"):
+        prearm_once(policy_path, sdk=FakeSdk())
+
+
+def test_prearm_rejects_research_only_preset_hash(tmp_path):
+    policy_path, policy = policy_copy(tmp_path)
+    preset = (
+        Path(policy["executor"]["runtime_root"])
+        / policy["executor"]["preset_filename"]
+    )
+    replacement = (
+        POLICY_PATH.parent
+        / "T3_BALANCED_EV_P1_RESEARCH_REFERENCE.set"
+    )
+    preset.write_bytes(replacement.read_bytes())
+    with pytest.raises(
+        (DemoRunnerError, DemoExecutionContractError),
+        match="hash|RESEARCH_ONLY",
+    ):
+        prearm_once(policy_path, sdk=FakeSdk())
+
+
+def test_intent_rejects_live_login_contract_magic_and_stale_tick(tmp_path):
+    _, policy = policy_copy(tmp_path)
+    good = valid_row(policy)
+    assert parse_intent(good, policy=policy).symbol == "USDJPY"
+    for changed in (
+        {"account_login": "1"},
+        {"contract_sku": "OFFLINE_RESEARCH_T3_BALANCED_EV_P1"},
+        {"magic": "1"},
+        {"side": "HOLD"},
+        {"tick_lag_ms": "5001"},
+        {"sl_price": "0"},
+    ):
+        value = dict(good)
+        value.update(changed)
+        with pytest.raises(DemoRunnerError):
+            parse_intent(value, policy=policy)
+
+
+def test_order_send_is_blocked_when_admission_validator_fails(tmp_path):
+    policy_path, policy = policy_copy(tmp_path)
+    sdk = FakeSdk(terminal_trade_allowed=True)
+    admission = SimpleNamespace()
+    validator_calls = []
+
+    def reject(admission_value, *, policy_path):
+        validator_calls.append(admission_value)
+        raise DemoExecutionContractError("admission rejected")
+
+    with pytest.raises(DemoExecutionContractError, match="admission rejected"):
+        _send_broker_request(
+            sdk,
+            lambda value: {"action": value.TRADE_ACTION_DEAL},
+            purpose="ENTRY",
+            admission=admission,
+            policy_path=policy_path,
+            admission_validator=reject,
+        )
+    assert validator_calls
+    assert sdk.sent == []
+
+
+def test_execute_intent_validates_immediately_before_order_send(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    sdk = FakeSdk(terminal_trade_allowed=True)
+    intent = parse_intent(valid_row(policy), policy=policy)
+    events = []
+
+    def admit(admission, *, policy_path):
+        events.append("admit")
+
+    original = sdk.order_send
+
+    def send(request):
+        events.append("send")
+        return original(request)
+
+    sdk.order_send = send
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._deal_commission",
+        lambda *args, **kwargs: 0.0,
+    )
+    receipt = _execute_intent(
+        intent,
+        policy_path=policy_path,
+        sdk=sdk,
+        admission_validator=admit,
+        before_send=lambda: events.append("cursor"),
+    )
+    assert events == ["cursor", "admit", "send"]
+    assert sdk.sent[0]["sl"] == intent.sl_price
+    assert receipt["success"] is True
+
+
+def test_kill_flat_rejects_orphan_terminal_or_metatester(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._graceful_close_terminal",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._force_stop_processes",
+        lambda names: [],
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._terminal_processes",
+        lambda: 1,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _: None,
+    )
+    clocks = iter((0.0, 301.0))
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.monotonic",
+        lambda: next(clocks),
+    )
+    with pytest.raises(DemoRunnerError, match="cleanup failed"):
+        _verify_kill_flat(FakeSdk(), policy_path=policy_path)
+
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._terminal_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 1,
+    )
+    clocks = iter((0.0, 0.0))
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.monotonic",
+        lambda: next(clocks),
+    )
+    with pytest.raises(DemoRunnerError, match="cleanup failed"):
+        _verify_kill_flat(FakeSdk(), policy_path=policy_path)
+
+
+def test_demo_bundle_is_deterministic_and_changes_only_execution_modes():
+    bridge = build_node2_demo_bundle.build_source().encode("utf-8")
+    preset = build_node2_demo_bundle.build_preset().encode("utf-8")
+    assert hashlib.sha256(bridge).hexdigest() == load_policy()["strategy"]["source_sha256"]
+    assert hashlib.sha256(preset).hexdigest() == load_policy()["strategy"]["preset_sha256"]
+    base = (
+        POLICY_PATH.parent
+        / "T3_BALANCED_EV_P1_RESEARCH_REFERENCE.set"
+    ).read_text(encoding="utf-8")
+    generated = preset.decode("utf-8")
+    expected_changes = {
+        "InpGuardDryRunLogOnly",
+        "InpDryRunLogOnly",
+        "InpShadowCompareMode",
+        "InpContractSku",
+        "InpAllowManualHaltFile",
+        "InpManualHaltFile",
+        "InpNode2DemoRunnerBridge",
+    }
+    allowed_comment_change = next(
+        line for line in base.splitlines() if line.startswith(";")
+    )
+    base_values = dict(
+        line.split("=", 1)
+        for line in base.splitlines()
+        if line and not line.startswith(";")
+    )
+    demo_values = dict(
+        line.split("=", 1)
+        for line in generated.splitlines()
+        if line and not line.startswith(";")
+    )
+    actual_changes = {
+        key
+        for key in set(base_values) | set(demo_values)
+        if base_values.get(key) != demo_values.get(key)
+    }
+    assert actual_changes == expected_changes
+    assert allowed_comment_change not in generated
+    source = bridge.decode("utf-8")
+    marker = (
+        "if(InpNode2DemoRunnerBridge)\n"
+        "   {\n"
+        "      WriteNode2DemoIntentV103"
+    )
+    assert marker in source
+    assert source.count("g_trade.Buy(") == 1
+    assert source.count("g_trade.Sell(") == 1
+
+
+def test_intent_cursor_rejects_replay_and_rewritten_prefix(tmp_path):
+    _, policy = policy_copy(tmp_path)
+    intent_path = tmp_path / "intents.csv"
+    cursor_path = tmp_path / "cursor.json"
+    row = valid_row(policy)
+    row = sign_row(row)
+    header = ",".join(row)
+    intent_path.write_text(
+        header + "\n" + ",".join(row[name] for name in row) + "\n",
+        encoding="utf-8",
+    )
+    rows = _read_new_intents(intent_path, cursor_path, policy)
+    assert len(rows) == 1
+    _commit_cursor(cursor_path, intent_path, rows[0][1], rows[0][0].intent_id)
+    assert _read_new_intents(intent_path, cursor_path, policy) == []
+    with intent_path.open("a", encoding="utf-8") as stream:
+        stream.write(",".join(row[name] for name in row) + "\n")
+    with pytest.raises(DemoRunnerError, match="replay"):
+        _read_new_intents(intent_path, cursor_path, policy)
+    intent_path.write_text("replaced-completely\n", encoding="utf-8")
+    with pytest.raises(DemoRunnerError, match="offset|prefix"):
+        _read_new_intents(intent_path, cursor_path, policy)
+
+
+def test_intent_csv_rejects_forged_producer_authentication(tmp_path):
+    _, policy = policy_copy(tmp_path)
+    intent_path = tmp_path / "intents.csv"
+    cursor_path = tmp_path / "cursor.json"
+    row = valid_row(policy)
+    header = ",".join(row)
+    intent_path.write_text(
+        header
+        + "\n"
+        + ",".join(row[name] for name in row)
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(DemoRunnerError, match="producer authentication failed"):
+        _read_new_intents(intent_path, cursor_path, policy)
