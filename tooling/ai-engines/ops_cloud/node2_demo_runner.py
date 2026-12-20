@@ -192,8 +192,14 @@ def _sdk() -> Any:
     return importlib.import_module("MetaTrader5")
 
 
-def _mt5_initialized(sdk: Any) -> bool:
-    return sdk.initialize() is True
+def _mt5_initialized(
+    sdk: Any,
+    *,
+    timeout_ms: int | None = None,
+) -> bool:
+    if timeout_ms is None:
+        return sdk.initialize() is True
+    return sdk.initialize(timeout=timeout_ms) is True
 
 
 def _collect_runtime_snapshot(
@@ -201,10 +207,11 @@ def _collect_runtime_snapshot(
     *,
     arm: bool,
     require_flat: bool,
+    initialize_timeout_ms: int | None = None,
     sdk: Any | None = None,
 ) -> DemoAccountSnapshot:
     sdk = sdk or _sdk()
-    if not _mt5_initialized(sdk):
+    if not _mt5_initialized(sdk, timeout_ms=initialize_timeout_ms):
         raise DemoRunnerError("MT5 prearm IPC attach failed")
     try:
         account = sdk.account_info()
@@ -295,13 +302,19 @@ def prearm_once(
     sdk: Any | None = None,
     arm: bool = False,
     require_flat: bool = True,
+    initialize_timeout_ms: int | None = None,
 ) -> dict[str, Any]:
     policy = load_policy(policy_path)
+    if initialize_timeout_ms is None:
+        initialize_timeout_ms = (
+            policy["executor"]["reconnect_grace_seconds"] * 1000
+        )
     pins = _validate_deployed_pins(policy)
     snapshot = _collect_runtime_snapshot(
         policy,
         arm=arm,
         require_flat=require_flat,
+        initialize_timeout_ms=initialize_timeout_ms,
         sdk=sdk,
     )
     captured = datetime.fromisoformat(snapshot.captured_utc).astimezone(UTC)
@@ -333,6 +346,237 @@ def prearm_once(
     if not heartbeat["passed"]:
         raise DemoRunnerError("Prearm snapshot exceeded the 5s contract")
     return heartbeat
+
+
+_RECONNECTABLE_PREARM_ERRORS = frozenset(
+    {
+        "MT5 prearm IPC attach failed",
+        "MT5 prearm snapshot read failed",
+        "Terminal connectivity is not verified true",
+    }
+)
+
+
+def _sdk_last_error(sdk: Any) -> dict[str, Any] | None:
+    reader = getattr(sdk, "last_error", None)
+    if not callable(reader):
+        return None
+    try:
+        raw = reader()
+    except Exception as exc:
+        return {
+            "read_error": f"{type(exc).__name__}:{str(exc)[:256]}",
+        }
+    if (
+        isinstance(raw, tuple)
+        and len(raw) == 2
+        and type(raw[0]) is int
+        and isinstance(raw[1], str)
+    ):
+        return {"code": raw[0], "message": raw[1][:256]}
+    return {
+        "value": str(raw)[:256],
+    }
+
+
+def _write_reconnect_heartbeat(
+    policy: Mapping[str, Any],
+    *,
+    deadline: datetime,
+    completed: dict[str, Any],
+    diagnostics: dict[str, Any],
+    mode: str,
+) -> None:
+    completed["reconnect_diagnostics"] = diagnostics
+    _atomic_json(
+        _runtime_file(
+            policy,
+            policy["executor"]["heartbeat_filename"],
+            "Demo heartbeat",
+        ),
+        {
+            "schema": "node2-t3-demo-run-heartbeat-v1",
+            "mode": mode,
+            "captured_utc": datetime.now(UTC).isoformat(),
+            "deadline_utc": deadline.astimezone(UTC).isoformat(),
+            "lease_armed": True,
+            "armed": False,
+            "order_intake_blocked": True,
+            "order_send_count": completed["order_send_count"],
+            "entries_seen": completed["entries_seen"],
+            "passed": False,
+            "reconnect_diagnostics": diagnostics,
+        },
+    )
+
+
+def _prearm_with_reconnect(
+    policy_path: Path,
+    *,
+    sdk: Any,
+    poll_seconds: float,
+    deadline: datetime,
+    completed: dict[str, Any],
+) -> dict[str, Any]:
+    policy = load_policy(policy_path)
+    grace_seconds = policy["executor"]["reconnect_grace_seconds"]
+    started = time.monotonic()
+    attempts = 0
+    failures = 0
+    while True:
+        elapsed_seconds = max(0.0, time.monotonic() - started)
+        remaining_seconds = (
+            deadline.astimezone(UTC) - datetime.now(UTC)
+        ).total_seconds()
+        remaining_grace_seconds = grace_seconds - elapsed_seconds
+        initialize_timeout_ms = max(
+            1,
+            int(min(remaining_grace_seconds, remaining_seconds) * 1000),
+        )
+        if remaining_grace_seconds <= 0 or remaining_seconds <= 0:
+            reason = (
+                "MT5 reconnect grace expired before another attach"
+                if remaining_grace_seconds <= 0
+                else "MT5 reconnect authorization deadline expired before attach"
+            )
+            diagnostics = {
+                "attempts": attempts,
+                "failures": failures,
+                "elapsed_ms": int(elapsed_seconds * 1000),
+                "grace_ms": grace_seconds * 1000,
+                "recovered": False,
+                "last_error_type": "DemoRunnerError",
+                "last_error": reason,
+                "sdk_last_error": _sdk_last_error(sdk),
+                "retryable": False,
+                "will_retry": False,
+            }
+            _write_reconnect_heartbeat(
+                policy,
+                deadline=deadline,
+                completed=completed,
+                diagnostics=diagnostics,
+                mode="ARMED_PAIRED_RECONNECT_BLOCKED",
+            )
+            raise DemoRunnerError(reason)
+        attempts += 1
+        try:
+            heartbeat = prearm_once(
+                policy_path,
+                sdk=sdk,
+                arm=True,
+                require_flat=False,
+                initialize_timeout_ms=initialize_timeout_ms,
+            )
+        except (DemoRunnerError, DemoExecutionContractError) as exc:
+            failures += 1
+            elapsed_seconds = max(0.0, time.monotonic() - started)
+            remaining_seconds = (
+                deadline.astimezone(UTC) - datetime.now(UTC)
+            ).total_seconds()
+            retryable = str(exc) in _RECONNECTABLE_PREARM_ERRORS
+            will_retry = (
+                retryable
+                and elapsed_seconds < grace_seconds
+                and remaining_seconds > 0
+            )
+            diagnostics = {
+                "attempts": attempts,
+                "failures": failures,
+                "elapsed_ms": int(elapsed_seconds * 1000),
+                "grace_ms": grace_seconds * 1000,
+                "recovered": False,
+                "last_error_type": type(exc).__name__,
+                "last_error": str(exc)[:256],
+                "sdk_last_error": _sdk_last_error(sdk),
+                "retryable": retryable,
+                "will_retry": will_retry,
+            }
+            _write_reconnect_heartbeat(
+                policy,
+                deadline=deadline,
+                completed=completed,
+                diagnostics=diagnostics,
+                mode=(
+                    "ARMED_PAIRED_RECONNECT_WAIT"
+                    if will_retry
+                    else "ARMED_PAIRED_RECONNECT_BLOCKED"
+                ),
+            )
+            if not will_retry:
+                raise
+            sleep_seconds = min(
+                poll_seconds,
+                grace_seconds - elapsed_seconds,
+                remaining_seconds,
+            )
+            if sleep_seconds <= 0:
+                raise
+            time.sleep(sleep_seconds)
+            continue
+        elapsed_seconds = max(0.0, time.monotonic() - started)
+        deadline_expired = datetime.now(UTC) >= deadline.astimezone(UTC)
+        grace_expired = failures > 0 and elapsed_seconds >= grace_seconds
+        if deadline_expired or grace_expired:
+            reason = (
+                "MT5 reconnect completed after authorization deadline"
+                if deadline_expired
+                else "MT5 reconnect completed after grace limit"
+            )
+            diagnostics = {
+                "attempts": attempts,
+                "failures": failures,
+                "elapsed_ms": int(elapsed_seconds * 1000),
+                "grace_ms": grace_seconds * 1000,
+                "recovered": False,
+                "last_error_type": "DemoRunnerError",
+                "last_error": reason,
+                "sdk_last_error": _sdk_last_error(sdk),
+                "retryable": False,
+                "will_retry": False,
+            }
+            _write_reconnect_heartbeat(
+                policy,
+                deadline=deadline,
+                completed=completed,
+                diagnostics=diagnostics,
+                mode="ARMED_PAIRED_RECONNECT_BLOCKED",
+            )
+            raise DemoRunnerError(reason)
+        diagnostics = completed.get("reconnect_diagnostics")
+        if failures > 0 or not (
+            isinstance(diagnostics, dict)
+            and (
+                diagnostics.get("failures", 0) > 0
+                or diagnostics.get("recovered") is True
+            )
+        ):
+            diagnostics = {
+                "attempts": attempts,
+                "failures": failures,
+                "elapsed_ms": int(elapsed_seconds * 1000),
+                "grace_ms": grace_seconds * 1000,
+                "recovered": failures > 0,
+                "last_error_type": None,
+                "last_error": None,
+                "sdk_last_error": None,
+                "retryable": False,
+                "will_retry": False,
+            }
+        completed["reconnect_diagnostics"] = diagnostics
+        heartbeat = {
+            **heartbeat,
+            "reconnect_diagnostics": diagnostics,
+        }
+        _atomic_json(
+            _runtime_file(
+                policy,
+                policy["executor"]["heartbeat_filename"],
+                "Demo heartbeat",
+            ),
+            heartbeat,
+        )
+        return heartbeat
 
 
 def prearm_loop(
@@ -819,7 +1063,10 @@ def _flatten_all(
     policy_path: Path,
 ) -> dict[str, int]:
     policy = load_policy(policy_path)
-    if not _mt5_initialized(sdk):
+    if not _mt5_initialized(
+        sdk,
+        timeout_ms=policy["executor"]["reconnect_grace_seconds"] * 1000,
+    ):
         raise DemoRunnerError("MT5 kill-flat attach failed")
     sent = 0
     try:
@@ -1041,11 +1288,12 @@ def run_owner_executor(
     try:
         producer_paths = _initialize_producer_key(policy)
         while datetime.now(UTC) < deadline and not stop_path.exists():
-            heartbeat = prearm_once(
+            heartbeat = _prearm_with_reconnect(
                 policy_path,
                 sdk=sdk,
-                arm=True,
-                require_flat=False,
+                poll_seconds=poll_seconds,
+                deadline=deadline,
+                completed=completed,
             )
             intents = _read_new_intents(intent_path, cursor_path, policy)
             for intent, next_offset in intents:
