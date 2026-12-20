@@ -37,6 +37,7 @@
     "runtime_root": "C:\\Naqex\\ops\\node2-t3-demo",
     "mt5_files_root": "C:\\Naqex\\mt5\\MQL5\\Files",
     "snapshot_max_age_seconds": 5,
+    "reconnect_grace_seconds": 5,
     "authorization_filename": "owner-demo-authorization.json",
     "authorization_signature_filename": "owner-demo-authorization.json.sig",
     "bridge_source_filename": "Naqex_Master_Prop7E_v103_Node2_DemoBridge.mq5",

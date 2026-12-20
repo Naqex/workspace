@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,7 +63,7 @@ class FakeSdk:
         self.terminal_trade_allowed = terminal_trade_allowed
         self.sent = []
 
-    def initialize(self):
+    def initialize(self, **_kwargs):
         return True
 
     def shutdown(self):
@@ -123,6 +124,36 @@ class FakeSdk:
 
     def history_deals_get(self, *args):
         return ()
+
+
+class TransientSdk(FakeSdk):
+    def __init__(
+        self,
+        *,
+        failed_attaches=0,
+        failed_position_reads=0,
+        login=LOGIN,
+    ):
+        super().__init__(login=login, terminal_trade_allowed=True)
+        self.failed_attaches = failed_attaches
+        self.failed_position_reads = failed_position_reads
+        self.initialize_attempts = 0
+        self.position_reads = 0
+        self.initialize_timeouts_ms = []
+
+    def initialize(self, **_kwargs):
+        self.initialize_attempts += 1
+        self.initialize_timeouts_ms.append(_kwargs.get("timeout"))
+        return self.initialize_attempts > self.failed_attaches
+
+    def positions_get(self):
+        self.position_reads += 1
+        if self.position_reads <= self.failed_position_reads:
+            return None
+        return ()
+
+    def last_error(self):
+        return (1001, "simulated transient disconnect")
 
 
 def policy_copy(tmp_path):
@@ -227,6 +258,362 @@ def test_prearm_heartbeat_is_readonly_and_pin_bound(
     assert receipt["armed"] is False
     assert receipt["order_send_count"] == 0
     assert receipt["pins"]["preset_sha256"] == policy["strategy"]["preset_sha256"]
+    assert sdk.sent == []
+
+
+def test_prearm_retries_transient_attach_before_intent_intake(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    sdk = TransientSdk(failed_attaches=6)
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _: None,
+    )
+    heartbeat = node2_demo_runner._prearm_with_reconnect(
+        policy_path,
+        sdk=sdk,
+        poll_seconds=0.5,
+        deadline=datetime.now(UTC) + timedelta(seconds=30),
+        completed=completed,
+    )
+
+    assert sdk.initialize_attempts == 7
+    assert all(
+        0 < timeout_ms <= 5000
+        for timeout_ms in sdk.initialize_timeouts_ms
+    )
+    assert sdk.sent == []
+    assert completed["entries_seen"] == 0
+    assert completed["order_send_count"] == 0
+    assert heartbeat["passed"] is True
+    assert heartbeat["reconnect_diagnostics"] == {
+        "attempts": 7,
+        "failures": 6,
+        "elapsed_ms": heartbeat["reconnect_diagnostics"]["elapsed_ms"],
+        "grace_ms": 5000,
+        "recovered": True,
+        "last_error_type": None,
+        "last_error": None,
+        "sdk_last_error": None,
+        "retryable": False,
+        "will_retry": False,
+    }
+    retained = node2_demo_runner._prearm_with_reconnect(
+        policy_path,
+        sdk=TransientSdk(),
+        poll_seconds=0.5,
+        deadline=datetime.now(UTC) + timedelta(seconds=30),
+        completed=completed,
+    )
+    assert retained["reconnect_diagnostics"] == (
+        heartbeat["reconnect_diagnostics"]
+    )
+
+
+def test_prearm_reconnect_timeout_fails_closed_without_order(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    sdk = TransientSdk(failed_attaches=100)
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+    now = [0.0]
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.monotonic",
+        lambda: now[0],
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+
+    with pytest.raises(DemoRunnerError, match="grace expired before another attach"):
+        node2_demo_runner._prearm_with_reconnect(
+            policy_path,
+            sdk=sdk,
+            poll_seconds=0.5,
+            deadline=datetime.now(UTC) + timedelta(seconds=30),
+            completed=completed,
+        )
+
+    assert sdk.initialize_attempts == 10
+    assert sdk.initialize_timeouts_ms == list(range(5000, 0, -500))
+    assert sdk.sent == []
+    assert completed["order_send_count"] == 0
+    diagnostics = completed["reconnect_diagnostics"]
+    assert diagnostics["failures"] == 10
+    assert diagnostics["elapsed_ms"] == 5000
+    assert diagnostics["sdk_last_error"] == {
+        "code": 1001,
+        "message": "simulated transient disconnect",
+    }
+    heartbeat = json.loads(
+        (
+            Path(policy["executor"]["runtime_root"])
+            / policy["executor"]["heartbeat_filename"]
+        ).read_text(encoding="utf-8")
+    )
+    assert heartbeat["mode"] == "ARMED_PAIRED_RECONNECT_BLOCKED"
+    assert heartbeat["order_intake_blocked"] is True
+
+
+def test_prearm_retries_unknown_position_state_without_coercing_flat(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    sdk = TransientSdk(failed_position_reads=1)
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _: None,
+    )
+
+    heartbeat = node2_demo_runner._prearm_with_reconnect(
+        policy_path,
+        sdk=sdk,
+        poll_seconds=0.5,
+        deadline=datetime.now(UTC) + timedelta(seconds=30),
+        completed=completed,
+    )
+
+    assert sdk.position_reads == 2
+    assert sdk.sent == []
+    assert heartbeat["reconnect_diagnostics"]["failures"] == 1
+    assert heartbeat["reconnect_diagnostics"]["recovered"] is True
+
+
+def test_prearm_nontransport_identity_failure_is_not_retried(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    sdk = TransientSdk(login=LOGIN + 1)
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+    sleeps = []
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        sleeps.append,
+    )
+
+    with pytest.raises(DemoRunnerError, match="login hash mismatch"):
+        node2_demo_runner._prearm_with_reconnect(
+            policy_path,
+            sdk=sdk,
+            poll_seconds=0.5,
+            deadline=datetime.now(UTC) + timedelta(seconds=30),
+            completed=completed,
+        )
+
+    assert sdk.initialize_attempts == 1
+    assert sleeps == []
+    assert completed["reconnect_diagnostics"]["retryable"] is False
+    assert sdk.sent == []
+
+
+def test_prearm_reconnect_never_extends_authorization_deadline(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    sdk = TransientSdk(failed_attaches=100)
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+    sleeps = []
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        sleeps.append,
+    )
+
+    with pytest.raises(
+        DemoRunnerError,
+        match="authorization deadline expired before attach",
+    ):
+        node2_demo_runner._prearm_with_reconnect(
+            policy_path,
+            sdk=sdk,
+            poll_seconds=0.5,
+            deadline=datetime.now(UTC),
+            completed=completed,
+        )
+
+    assert sdk.initialize_attempts == 0
+    assert sleeps == []
+    assert completed["reconnect_diagnostics"]["will_retry"] is False
+    assert sdk.sent == []
+
+
+def test_prearm_reconnect_rejects_late_success_after_grace(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    sdk = TransientSdk(failed_attaches=1)
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+    clock = iter((0.0, 0.0, 0.5, 0.5, 5.001))
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.monotonic",
+        lambda: next(clock),
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _: None,
+    )
+
+    with pytest.raises(DemoRunnerError, match="after grace limit"):
+        node2_demo_runner._prearm_with_reconnect(
+            policy_path,
+            sdk=sdk,
+            poll_seconds=0.5,
+            deadline=datetime.now(UTC) + timedelta(seconds=30),
+            completed=completed,
+        )
+
+    assert sdk.initialize_attempts == 2
+    assert sdk.sent == []
+    diagnostics = completed["reconnect_diagnostics"]
+    assert diagnostics["elapsed_ms"] == 5001
+    assert diagnostics["recovered"] is False
+    heartbeat = json.loads(
+        (
+            Path(policy["executor"]["runtime_root"])
+            / policy["executor"]["heartbeat_filename"]
+        ).read_text(encoding="utf-8")
+    )
+    assert heartbeat["mode"] == "ARMED_PAIRED_RECONNECT_BLOCKED"
+    assert heartbeat["order_intake_blocked"] is True
+
+
+def test_prearm_reconnect_rejects_late_success_after_deadline(
+    tmp_path,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    sdk = TransientSdk()
+    completed = {
+        "entries_seen": 0,
+        "order_send_count": 0,
+    }
+
+    with pytest.raises(DemoRunnerError, match="authorization deadline"):
+        node2_demo_runner._prearm_with_reconnect(
+            policy_path,
+            sdk=sdk,
+            poll_seconds=0.5,
+            deadline=datetime.now(UTC),
+            completed=completed,
+        )
+
+    assert sdk.initialize_attempts == 0
+    assert sdk.sent == []
+    assert completed["reconnect_diagnostics"]["recovered"] is False
+
+
+def test_run_owner_executor_does_not_read_intents_during_reconnect(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    sdk = TransientSdk(failed_attaches=2)
+    read_calls = []
+    stop_path = (
+        Path(policy["executor"]["runtime_root"])
+        / node2_demo_runner._STOP_FILENAME
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _: None,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.validate_arm",
+        lambda _: {
+            "decision": "ARM_ALLOWED",
+            "lease_deadline_utc": (
+                datetime.now(UTC) + timedelta(seconds=30)
+            ).isoformat(),
+            "identity": {"captured_utc": datetime.now(UTC).isoformat()},
+        },
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._initialize_producer_key",
+        lambda _: None,
+    )
+
+    def read_intents(*_):
+        read_calls.append(sdk.initialize_attempts)
+        stop_path.write_text("STOP\n", encoding="utf-8")
+        return ()
+
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._read_new_intents",
+        read_intents,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._flatten_all",
+        lambda *args, **kwargs: {"requests_sent": 0},
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._verify_kill_flat",
+        lambda *args, **kwargs: {"halted": True},
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._terminal_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.release_executor_lock",
+        lambda _: None,
+    )
+
+    completed = node2_demo_runner.run_owner_executor(
+        policy_path,
+        poll_seconds=0.5,
+        sdk=sdk,
+    )
+
+    assert read_calls == [3]
+    assert completed["reconnect_diagnostics"]["recovered"] is True
+    assert completed["entries_seen"] == 0
+    assert completed["order_send_count"] == 0
     assert sdk.sent == []
 
 

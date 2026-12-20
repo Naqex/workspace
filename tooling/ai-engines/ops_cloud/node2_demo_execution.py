@@ -325,6 +325,8 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
         or not executor["mutex_name"].startswith("Global\\Naqex-Node2-T3-Demo-")
         or type(executor.get("snapshot_max_age_seconds")) is not int
         or not 0 < executor["snapshot_max_age_seconds"] <= 5
+        or type(executor.get("reconnect_grace_seconds")) is not int
+        or not 0 < executor["reconnect_grace_seconds"] <= 30
     ):
         raise DemoExecutionContractError("Executor must be singular, process-locked, and bounded")
     for key in (

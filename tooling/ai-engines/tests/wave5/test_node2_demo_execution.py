@@ -40,6 +40,28 @@ def test_policy_binds_owner_approved_replacement_demo_login():
     assert policy["account"]["expected_login_sha256"] != retired
 
 
+@pytest.mark.parametrize(
+    "grace_seconds",
+    [0, -1, 31, True, 5.5, None, float("nan"), float("inf")],
+)
+def test_policy_rejects_unbounded_or_poisoned_reconnect_grace(
+    tmp_path,
+    grace_seconds,
+):
+    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+    policy["executor"]["runtime_root"] = str(tmp_path / "runtime")
+    policy["executor"]["mt5_files_root"] = str(tmp_path / "mt5-files")
+    policy["executor"]["reconnect_grace_seconds"] = grace_seconds
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+
+    with pytest.raises(
+        node2_demo_execution.DemoExecutionContractError,
+        match="Executor",
+    ):
+        node2_demo_execution.load_policy(policy_path)
+
+
 def test_windows_process_ids_require_complete_exact_inventory(monkeypatch):
     rows = (
         (101, "terminal64.exe"),
