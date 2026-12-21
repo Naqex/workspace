@@ -1227,6 +1227,10 @@ def _verify_kill_flat(
     policy_path: Path,
     broker_flat_verified: bool = True,
 ) -> dict[str, Any]:
+    if not broker_flat_verified:
+        raise DemoRunnerError(
+            "Broker flatness was not verified; preserve the terminal for recovery"
+        )
     _graceful_close_terminal()
     deadline = time.monotonic() + 300
     while time.monotonic() < deadline and _terminal_processes() != 0:
@@ -1236,8 +1240,6 @@ def _verify_kill_flat(
         time.sleep(1)
     if _terminal_processes() != 0 or _metatester_processes() != 0:
         raise DemoRunnerError("Kill-flat process cleanup failed")
-    if not broker_flat_verified:
-        raise DemoRunnerError("Broker flatness could not be verified before process stop")
     return validate_kill_flat(
         halted=True,
         positions=0,
@@ -1354,12 +1356,13 @@ def run_owner_executor(
             )
         except BaseException as exc:
             cleanup_errors.append(f"kill_flat:{type(exc).__name__}:{exc}")
-            try:
-                _force_stop_processes({"terminal64.exe", "metatester64.exe"})
-            except BaseException as force_exc:
-                cleanup_errors.append(
-                    f"force_stop:{type(force_exc).__name__}:{force_exc}"
-                )
+            if broker_flat_verified:
+                try:
+                    _force_stop_processes({"terminal64.exe", "metatester64.exe"})
+                except BaseException as force_exc:
+                    cleanup_errors.append(
+                        f"force_stop:{type(force_exc).__name__}:{force_exc}"
+                    )
         completed.update(
             {
                 "completed_utc": datetime.now(UTC).isoformat(),
