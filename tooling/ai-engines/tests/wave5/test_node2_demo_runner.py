@@ -617,6 +617,89 @@ def test_run_owner_executor_does_not_read_intents_during_reconnect(
     assert sdk.sent == []
 
 
+def test_run_owner_executor_preserves_terminal_when_flatten_attach_fails(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    stop_path = (
+        Path(policy["executor"]["runtime_root"])
+        / node2_demo_runner._STOP_FILENAME
+    )
+    cleanup_calls = []
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.validate_arm",
+        lambda _: {
+            "decision": "ARM_ALLOWED",
+            "lease_deadline_utc": (
+                datetime.now(UTC) + timedelta(seconds=30)
+            ).isoformat(),
+            "identity": {"captured_utc": datetime.now(UTC).isoformat()},
+        },
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._initialize_producer_key",
+        lambda _: None,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._prearm_with_reconnect",
+        lambda *args, **kwargs: {},
+    )
+
+    def read_intents(*_args, **_kwargs):
+        stop_path.write_text("STOP\n", encoding="utf-8")
+        return ()
+
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._read_new_intents",
+        read_intents,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _: None,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._flatten_all",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            DemoRunnerError("MT5 kill-flat attach failed")
+        ),
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._graceful_close_terminal",
+        lambda: cleanup_calls.append("close"),
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._force_stop_processes",
+        lambda names: cleanup_calls.append("force"),
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._terminal_processes",
+        lambda: 1,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.release_executor_lock",
+        lambda _: None,
+    )
+
+    with pytest.raises(DemoRunnerError, match="cleanup failed"):
+        node2_demo_runner.run_owner_executor(
+            policy_path,
+            poll_seconds=0.5,
+            sdk=FakeSdk(),
+        )
+
+    heartbeat = json.loads(
+        (
+            Path(policy["executor"]["runtime_root"])
+            / policy["executor"]["heartbeat_filename"]
+        ).read_text(encoding="utf-8")
+    )
+    assert cleanup_calls == []
+    assert heartbeat["mode"] == "KILL_FLAT_INCOMPLETE"
+    assert heartbeat["order_send_count"] == 0
+    assert heartbeat["terminal_processes"] == 1
+
+
 def test_prearm_rejects_stale_snapshot_and_live_account(
     tmp_path,
     monkeypatch,
@@ -795,6 +878,27 @@ def test_kill_flat_rejects_orphan_terminal_or_metatester(
     )
     with pytest.raises(DemoRunnerError, match="cleanup failed"):
         _verify_kill_flat(FakeSdk(), policy_path=policy_path)
+
+
+def test_kill_flat_preserves_terminal_when_broker_flatness_is_unknown(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, _ = policy_copy(tmp_path)
+    close_calls = []
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._graceful_close_terminal",
+        lambda: close_calls.append("close"),
+    )
+
+    with pytest.raises(DemoRunnerError, match="preserve the terminal"):
+        _verify_kill_flat(
+            FakeSdk(),
+            policy_path=policy_path,
+            broker_flat_verified=False,
+        )
+
+    assert close_calls == []
 
 
 def test_demo_bundle_is_deterministic_and_changes_only_execution_modes():
