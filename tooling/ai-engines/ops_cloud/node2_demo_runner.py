@@ -35,6 +35,7 @@ try:
         DEMO_TRADE_MODE,
         DemoAccountSnapshot,
         DemoAdmission,
+        DemoAdmissionRejected,
         DemoExecutionContractError,
         _finite,
         _metatester_processes,
@@ -55,6 +56,7 @@ except ImportError:
         DEMO_TRADE_MODE,
         DemoAccountSnapshot,
         DemoAdmission,
+        DemoAdmissionRejected,
         DemoExecutionContractError,
         _finite,
         _metatester_processes,
@@ -91,11 +93,52 @@ _INTENT_HEADER = (
 )
 _INTENT_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,96}$")
 _CURSOR_FILENAME = "node2-t3-demo-intent-cursor.json"
+_SKIPS_FILENAME = "node2-t3-demo-intent-skips.jsonl"
 _STOP_FILENAME = "NODE2_T3_DEMO_STOP.flag"
+_INTENT_MAX_AGE_SECONDS = 120
+_INTENT_FUTURE_TOLERANCE_SECONDS = 5
+_MAX_INIT_TIMEOUT_SECONDS = 10
+_MAX_FLATTEN_INIT_TIMEOUT_SECONDS = 60
+_NON_FATAL_REJECT_RETCODES = frozenset(
+    {
+        10004,  # requote
+        10006,  # rejected
+        10007,  # canceled
+        10013,  # invalid request
+        10014,  # invalid volume
+        10015,  # invalid price
+        10016,  # invalid stops
+        10017,  # trade disabled
+        10018,  # market closed
+        10019,  # no money
+        10020,  # price changed
+        10021,  # off quotes
+        10024,  # too frequent requests
+        10030,  # unsupported filling mode
+        10033,  # order limit reached
+        10034,  # volume limit reached
+        10040,  # position limit reached
+    }
+)
 
 
 class DemoRunnerError(RuntimeError):
     """Raised on runner state or broker boundary failures."""
+
+
+class DemoIntentSkipped(DemoRunnerError):
+    """Only this intent was skipped; the run may continue safely."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        intent_id: str | None = None,
+        sent: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.intent_id = intent_id
+        self.sent = sent
 
 
 @dataclass(frozen=True)
@@ -112,6 +155,7 @@ class DemoIntent:
     account_login: int
     tick_lag_ms: int
     contract_sku: str
+    signal_utc_ts: int = 0
 
 
 def _atomic_json(path: Path, value: Mapping[str, Any]) -> None:
@@ -166,6 +210,39 @@ def _write_exclusive(path: Path, raw: bytes) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _archive_existing_file(path: Path) -> Path | None:
+    if path.is_symlink():
+        raise DemoRunnerError(f"Refusing to archive symlinked file: {path.name}")
+    if not path.is_file():
+        return None
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    suffix = secrets.token_hex(3)
+    target = path.with_name(f"{path.stem}.archived-{stamp}-{suffix}{path.suffix}")
+    os.replace(path, target)
+    return target
+
+
+def _log_intent_skip(
+    policy: Mapping[str, Any],
+    intent_id: str | None,
+    reason: str,
+    *,
+    sent: bool = False,
+) -> None:
+    _append_jsonl(
+        _runtime_file(policy, _SKIPS_FILENAME, "Demo intent skip log"),
+        {
+            "schema": "node2-t3-demo-intent-skip-v1",
+            "captured_utc": datetime.now(UTC).isoformat(),
+            "intent_id": intent_id,
+            "reason": reason[:512],
+            "sent": sent,
+            "holdout_rows_analysed": 0,
+            "spend_vnd": 0,
+        },
+    )
 
 
 def _initialize_producer_key(
@@ -259,6 +336,7 @@ def _collect_runtime_snapshot(
             expected_server="FTMO-Demo",
             policy=policy,
             arm=arm,
+            require_exact_capital=require_flat,
         )
         return snapshot
     finally:
@@ -307,7 +385,11 @@ def prearm_once(
     policy = load_policy(policy_path)
     if initialize_timeout_ms is None:
         initialize_timeout_ms = (
-            policy["executor"]["reconnect_grace_seconds"] * 1000
+            min(
+                policy["executor"]["reconnect_grace_seconds"],
+                _MAX_INIT_TIMEOUT_SECONDS,
+            )
+            * 1000
         )
     pins = _validate_deployed_pins(policy)
     snapshot = _collect_runtime_snapshot(
@@ -417,6 +499,7 @@ def _prearm_with_reconnect(
     poll_seconds: float,
     deadline: datetime,
     completed: dict[str, Any],
+    stop_path: Path | None = None,
 ) -> dict[str, Any]:
     policy = load_policy(policy_path)
     grace_seconds = policy["executor"]["reconnect_grace_seconds"]
@@ -424,6 +507,8 @@ def _prearm_with_reconnect(
     attempts = 0
     failures = 0
     while True:
+        if stop_path is not None and stop_path.exists():
+            raise DemoRunnerError("Stop flag detected during MT5 reconnect")
         elapsed_seconds = max(0.0, time.monotonic() - started)
         remaining_seconds = (
             deadline.astimezone(UTC) - datetime.now(UTC)
@@ -431,7 +516,14 @@ def _prearm_with_reconnect(
         remaining_grace_seconds = grace_seconds - elapsed_seconds
         initialize_timeout_ms = max(
             1,
-            int(min(remaining_grace_seconds, remaining_seconds) * 1000),
+            int(
+                min(
+                    remaining_grace_seconds,
+                    remaining_seconds,
+                    _MAX_INIT_TIMEOUT_SECONDS,
+                )
+                * 1000
+            ),
         )
         if remaining_grace_seconds <= 0 or remaining_seconds <= 0:
             reason = (
@@ -630,6 +722,7 @@ def parse_intent(
     ):
         raise DemoRunnerError("Demo intent producer authentication is invalid")
     try:
+        signal_utc_ts = int(row["utc_ts"])
         login = int(row["account_login"])
         magic = int(row["magic"])
         tick_lag_ms = int(row["tick_lag_ms"])
@@ -646,8 +739,13 @@ def parse_intent(
     side = row["side"]
     if side not in {"BUY", "SELL"}:
         raise DemoRunnerError("Demo intent side is invalid")
-    if tick_lag_ms < 0 or tick_lag_ms > 5000:
-        raise DemoRunnerError("Demo intent tick lag exceeds the pinned contract")
+    if tick_lag_ms < 0:
+        raise DemoRunnerError("Demo intent tick lag is negative")
+    if tick_lag_ms > 5000:
+        raise DemoIntentSkipped(
+            "Demo intent tick lag exceeds the pinned contract",
+            intent_id=intent_id,
+        )
     values = {
         name: _finite(float(row[name]), name)
         for name in (
@@ -672,6 +770,7 @@ def parse_intent(
         account_login=login,
         tick_lag_ms=tick_lag_ms,
         contract_sku=row["contract_sku"],
+        signal_utc_ts=signal_utc_ts,
     )
 
 
@@ -709,7 +808,7 @@ def _read_new_intents(
     intent_path: Path,
     cursor_path: Path,
     policy: Mapping[str, Any],
-) -> list[tuple[DemoIntent, int]]:
+) -> list[tuple[DemoIntent | DemoIntentSkipped, int]]:
     if not intent_path.is_file():
         return []
     raw = intent_path.read_bytes()
@@ -753,7 +852,7 @@ def _read_new_intents(
     else:
         row_lines = complete_lines
         base_offset = 0
-    parsed: list[tuple[DemoIntent, int]] = []
+    parsed: list[tuple[DemoIntent | DemoIntentSkipped, int]] = []
     producer_key_path = _runtime_file(
         policy,
         policy["executor"]["producer_key_filename"],
@@ -764,7 +863,17 @@ def _read_new_intents(
     for line, raw_line in zip(decoded, row_lines):
         row = next(csv.DictReader([line], fieldnames=_INTENT_HEADER))
         _verify_intent_producer(row, producer_key)
-        intent = parse_intent(row, policy=policy)
+        try:
+            intent = parse_intent(row, policy=policy)
+        except DemoIntentSkipped as exc:
+            if not exc.intent_id:
+                raise
+            if exc.intent_id in processed_ids:
+                raise DemoRunnerError("Demo intent ID replay detected") from exc
+            parsed.append((exc, offset + len(raw_line)))
+            processed_ids.append(exc.intent_id)
+            offset += len(raw_line)
+            continue
         if intent.intent_id in processed_ids:
             raise DemoRunnerError("Demo intent ID replay detected")
         parsed.append((intent, offset + len(raw_line)))
@@ -817,20 +926,27 @@ def _filling_mode(sdk: Any, symbol_info: Any) -> int:
     raise DemoRunnerError("Symbol has no supported broker filling mode")
 
 
+class _TransientSessionError(DemoRunnerError):
+    """Connectivity or trade-disabled state that may recover later."""
+
+
 def _account_session_state(sdk: Any) -> tuple[Any, Any, Any, Any]:
     account = sdk.account_info()
     terminal = sdk.terminal_info()
     positions = sdk.positions_get()
     orders = sdk.orders_get()
     if account is None or terminal is None or positions is None or orders is None:
-        raise DemoRunnerError("MT5 entry snapshot unavailable")
+        raise _TransientSessionError("MT5 entry snapshot unavailable")
     if (
-        terminal._asdict().get("connected") is not True
-        or terminal._asdict().get("trade_allowed") is not True
-        or type(account._asdict().get("trade_mode")) is not int
+        type(account._asdict().get("trade_mode")) is not int
         or account._asdict()["trade_mode"] != DEMO_TRADE_MODE
     ):
         raise DemoRunnerError("MT5 is not connected, trade-enabled, and Demo")
+    if (
+        terminal._asdict().get("connected") is not True
+        or terminal._asdict().get("trade_allowed") is not True
+    ):
+        raise _TransientSessionError("MT5 is not connected, trade-enabled, and Demo")
     return account, terminal, positions, orders
 
 
@@ -841,7 +957,7 @@ def _send_broker_request(
     purpose: str,
     admission: DemoAdmission | None = None,
     policy_path: Path = DEFAULT_POLICY_PATH,
-    admission_validator: Callable[..., None] = validate_admission,
+    admission_validator: Callable[..., Any] = validate_admission,
     before_send: Callable[[], None] | None = None,
 ) -> Any:
     if purpose == "ENTRY" and admission is None:
@@ -849,16 +965,36 @@ def _send_broker_request(
     if purpose not in {"ENTRY", "KILL_FLAT"}:
         raise DemoRunnerError("Unknown broker request purpose")
     if not _mt5_initialized(sdk):
+        if purpose == "ENTRY":
+            raise DemoIntentSkipped("MT5 send-boundary attach failed")
         raise DemoRunnerError("MT5 send-boundary attach failed")
-    _account_session_state(sdk)
+    try:
+        _account_session_state(sdk)
+    except _TransientSessionError as exc:
+        if purpose == "ENTRY":
+            raise DemoIntentSkipped(str(exc)) from exc
+        raise
     request = request_factory(sdk)
     if before_send is not None:
         before_send()
     if purpose == "ENTRY":
-        admission_validator(admission, policy_path=policy_path)
+        try:
+            approved_volume = admission_validator(admission, policy_path=policy_path)
+        except DemoAdmissionRejected as exc:
+            raise DemoIntentSkipped(str(exc)) from exc
+        if approved_volume is not None:
+            approved_volume = _finite(approved_volume, "approved_volume")
+            if approved_volume <= 0:
+                raise DemoIntentSkipped("Admitted volume must be positive")
+            if not isinstance(request, dict):
+                raise DemoRunnerError("Entry request must be mutable to apply admitted volume")
+            request["volume"] = approved_volume
         if not _mt5_initialized(sdk):
-            raise DemoRunnerError("MT5 post-admission attach failed")
-        _account_session_state(sdk)
+            raise DemoIntentSkipped("MT5 post-admission attach failed")
+        try:
+            _account_session_state(sdk)
+        except _TransientSessionError as exc:
+            raise DemoIntentSkipped(str(exc)) from exc
     result = sdk.order_send(dict(request))
     if result is None:
         raise DemoRunnerError("Broker order_send returned None")
@@ -874,8 +1010,9 @@ def _signed_pnl(sdk: Any, side: str, symbol: str, lots: float, first: float, las
 
 
 def _deal_commission(sdk: Any, result: Any) -> float:
-    end = datetime.now(UTC)
-    deals = sdk.history_deals_get(end - timedelta(minutes=2), end)
+    # Widen window to cover broker server-time offset (+2h/+3h) vs UTC.
+    now = datetime.now(UTC)
+    deals = sdk.history_deals_get(now - timedelta(days=1), now + timedelta(days=1))
     if deals is None:
         raise DemoRunnerError("MT5 deal history read returned None")
     order = int(getattr(result, "order", 0))
@@ -895,7 +1032,7 @@ def _execute_intent(
     *,
     policy_path: Path,
     sdk: Any,
-    admission_validator: Callable[..., None] = validate_admission,
+    admission_validator: Callable[..., Any] = validate_admission,
     before_send: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     admission = DemoAdmission(
@@ -908,9 +1045,15 @@ def _execute_intent(
     )
     policy = load_policy(policy_path)
     if not _mt5_initialized(sdk):
-        raise DemoRunnerError("MT5 execution attach failed after admission")
+        raise DemoIntentSkipped(
+            "MT5 execution attach failed after admission",
+            intent_id=intent.intent_id,
+        )
     try:
-        account, terminal, _, _ = _account_session_state(sdk)
+        try:
+            account, terminal, _, _ = _account_session_state(sdk)
+        except _TransientSessionError as exc:
+            raise DemoIntentSkipped(str(exc), intent_id=intent.intent_id) from exc
         if hashlib.sha256(
             str(account._asdict()["login"]).encode("ascii")
         ).hexdigest() != policy["account"]["expected_login_sha256"]:
@@ -918,12 +1061,18 @@ def _execute_intent(
         symbol_info = sdk.symbol_info(intent.symbol)
         tick = sdk.symbol_info_tick(intent.symbol)
         if symbol_info is None or tick is None:
-            raise DemoRunnerError("MT5 send-boundary quote/spec unavailable")
+            raise DemoIntentSkipped(
+                "MT5 send-boundary quote/spec unavailable",
+                intent_id=intent.intent_id,
+            )
         request_price = _request_price(tick, intent.side)
         context: dict[str, Any] = {}
 
         def build_request(attached_sdk: Any) -> Mapping[str, Any]:
-            account_after, _, _, _ = _account_session_state(attached_sdk)
+            try:
+                account_after, _, _, _ = _account_session_state(attached_sdk)
+            except _TransientSessionError as exc:
+                raise DemoIntentSkipped(str(exc), intent_id=intent.intent_id) from exc
             if hashlib.sha256(
                 str(account_after._asdict()["login"]).encode("ascii")
             ).hexdigest() != policy["account"]["expected_login_sha256"]:
@@ -931,13 +1080,16 @@ def _execute_intent(
             fresh_symbol = attached_sdk.symbol_info(intent.symbol)
             fresh_tick = attached_sdk.symbol_info_tick(intent.symbol)
             if fresh_symbol is None or fresh_tick is None:
-                raise DemoRunnerError("MT5 send-boundary quote/spec unavailable")
+                raise DemoIntentSkipped(
+                    "MT5 send-boundary quote/spec unavailable",
+                    intent_id=intent.intent_id,
+                )
             fresh_price = _request_price(fresh_tick, intent.side)
             context["symbol_info"] = fresh_symbol
             context["tick"] = fresh_tick
             context["request_price"] = fresh_price
             context["started_ns"] = time.perf_counter_ns()
-            return {
+            req = {
                 "action": attached_sdk.TRADE_ACTION_DEAL,
                 "symbol": intent.symbol,
                 "volume": intent.proposed_lots,
@@ -955,26 +1107,39 @@ def _execute_intent(
                 "type_time": attached_sdk.ORDER_TIME_GTC,
                 "type_filling": _filling_mode(attached_sdk, fresh_symbol),
             }
+            context["request"] = req
+            return req
 
-        result = _send_broker_request(
-            sdk,
-            build_request,
-            purpose="ENTRY",
-            admission=admission,
-            policy_path=policy_path,
-            admission_validator=admission_validator,
-            before_send=before_send,
-        )
+        try:
+            result = _send_broker_request(
+                sdk,
+                build_request,
+                purpose="ENTRY",
+                admission=admission,
+                policy_path=policy_path,
+                admission_validator=admission_validator,
+                before_send=before_send,
+            )
+        except DemoIntentSkipped as exc:
+            if exc.intent_id is None:
+                raise DemoIntentSkipped(
+                    str(exc),
+                    intent_id=intent.intent_id,
+                    sent=exc.sent,
+                ) from exc
+            raise
         latency_ms = (
             time.perf_counter_ns() - int(context["started_ns"])
         ) / 1_000_000.0
         request_price = _finite(context["request_price"], "request_price")
+        sent_volume = _finite(context["request"]["volume"], "sent_volume")
         symbol_info = context["symbol_info"]
         tick = context["tick"]
         values = result._asdict()
+        retcode = values.get("retcode")
         success = (
-            values.get("retcode") == sdk.TRADE_RETCODE_DONE
-            or values.get("retcode") == sdk.TRADE_RETCODE_DONE_PARTIAL
+            retcode == sdk.TRADE_RETCODE_DONE
+            or retcode == sdk.TRADE_RETCODE_DONE_PARTIAL
         )
         fill_price = _finite(values.get("price"), "fill_price") if success else math.nan
         spread = abs(
@@ -994,7 +1159,7 @@ def _execute_intent(
                     sdk,
                     intent.side,
                     intent.symbol,
-                    intent.proposed_lots,
+                    sent_volume,
                     mid,
                     request_price,
                 ),
@@ -1005,7 +1170,7 @@ def _execute_intent(
                     sdk,
                     intent.side,
                     intent.symbol,
-                    intent.proposed_lots,
+                    sent_volume,
                     request_price,
                     fill_price,
                 ),
@@ -1019,6 +1184,7 @@ def _execute_intent(
             "schema": "node2-t3-demo-tca-v1",
             "captured_utc": datetime.now(UTC).isoformat(),
             "intent": asdict(intent),
+            "volume": sent_volume,
             "request_price": request_price,
             "fill_price": fill_price if success else None,
             "spread_points": spread
@@ -1031,7 +1197,7 @@ def _execute_intent(
             "modeled_friction_1x_usd": modeled_1x,
             "modeled_friction_1_5x_usd": modeled_1x * 1.5,
             "nearest_cost_band": cost_band,
-            "retcode": values.get("retcode"),
+            "retcode": retcode,
             "retcode_comment": values.get("comment"),
             "order": values.get("order"),
             "deal": values.get("deal"),
@@ -1048,10 +1214,14 @@ def _execute_intent(
             receipt,
         )
         if not success:
-            raise DemoRunnerError(
-                f"Broker rejected Demo order: {values.get('retcode')} "
-                f"{values.get('comment')}"
-            )
+            message = f"Broker rejected Demo order: {retcode} {values.get('comment')}"
+            if retcode in _NON_FATAL_REJECT_RETCODES:
+                raise DemoIntentSkipped(
+                    message,
+                    intent_id=intent.intent_id,
+                    sent=True,
+                )
+            raise DemoRunnerError(message)
         return receipt
     finally:
         sdk.shutdown()
@@ -1063,13 +1233,25 @@ def _flatten_all(
     policy_path: Path,
 ) -> dict[str, int]:
     policy = load_policy(policy_path)
+    grace_seconds = policy["executor"]["reconnect_grace_seconds"]
     if not _mt5_initialized(
         sdk,
-        timeout_ms=policy["executor"]["reconnect_grace_seconds"] * 1000,
+        timeout_ms=min(grace_seconds, _MAX_FLATTEN_INIT_TIMEOUT_SECONDS) * 1000,
     ):
         raise DemoRunnerError("MT5 kill-flat attach failed")
     sent = 0
     try:
+        connect_deadline = time.monotonic() + grace_seconds
+        while True:
+            terminal = sdk.terminal_info()
+            if (
+                terminal is not None
+                and terminal._asdict().get("connected") is True
+            ):
+                break
+            if time.monotonic() >= connect_deadline:
+                raise DemoRunnerError("MT5 kill-flat terminal is not connected")
+            time.sleep(1)
         positions = sdk.positions_get()
         orders = sdk.orders_get()
         if positions is None or orders is None:
@@ -1265,11 +1447,7 @@ def run_owner_executor(
     policy = load_policy(policy_path)
     sdk = sdk or _sdk()
     deadline = datetime.fromisoformat(decision["lease_deadline_utc"]).astimezone(UTC)
-    intent_path = _runtime_file(
-        policy,
-        policy["executor"]["intent_filename"],
-        "Demo intent CSV",
-    )
+    intent_path = _mt5_files_root(policy) / policy["executor"]["intent_filename"]
     cursor_path = _runtime_file(policy, _CURSOR_FILENAME, "Demo intent cursor")
     stop_path = _runtime_file(
         policy,
@@ -1281,6 +1459,7 @@ def run_owner_executor(
         "started_utc": decision["identity"]["captured_utc"],
         "deadline_utc": decision["lease_deadline_utc"],
         "entries_seen": 0,
+        "entries_skipped": 0,
         "tca_receipts": 0,
         "order_send_count": 0,
         "holdout_rows_analysed": 0,
@@ -1288,6 +1467,9 @@ def run_owner_executor(
     }
     producer_paths: tuple[Path, Path] | None = None
     try:
+        # Archive prior CSV and cursor before generating a new producer key so old rows are never re-verified.
+        _archive_existing_file(intent_path)
+        _archive_existing_file(cursor_path)
         producer_paths = _initialize_producer_key(policy)
         while datetime.now(UTC) < deadline and not stop_path.exists():
             heartbeat = _prearm_with_reconnect(
@@ -1296,21 +1478,73 @@ def run_owner_executor(
                 poll_seconds=poll_seconds,
                 deadline=deadline,
                 completed=completed,
+                stop_path=stop_path,
             )
             intents = _read_new_intents(intent_path, cursor_path, policy)
-            for intent, next_offset in intents:
+            for item, next_offset in intents:
                 completed["entries_seen"] += 1
-                _execute_intent(
-                    intent,
-                    policy_path=policy_path,
-                    sdk=sdk,
-                    before_send=lambda value=next_offset: _commit_cursor(
+                if isinstance(item, DemoIntentSkipped):
+                    if item.intent_id is not None:
+                        _commit_cursor(
+                            cursor_path,
+                            intent_path,
+                            next_offset,
+                            item.intent_id,
+                        )
+                    _log_intent_skip(policy, item.intent_id, str(item))
+                    completed["entries_skipped"] += 1
+                    continue
+                intent = item
+                age_seconds = time.time() - intent.signal_utc_ts
+                if not (
+                    -_INTENT_FUTURE_TOLERANCE_SECONDS
+                    <= age_seconds
+                    <= _INTENT_MAX_AGE_SECONDS
+                ):
+                    _commit_cursor(
                         cursor_path,
                         intent_path,
-                        value,
+                        next_offset,
                         intent.intent_id,
-                    ),
-                )
+                    )
+                    _log_intent_skip(
+                        policy,
+                        intent.intent_id,
+                        f"Stale or future intent age {age_seconds:.1f}s",
+                    )
+                    completed["entries_skipped"] += 1
+                    continue
+                cursor_committed = [False]
+
+                def commit_once(
+                    value: int = next_offset,
+                    iid: str = intent.intent_id,
+                    flag: list[bool] = cursor_committed,
+                ) -> None:
+                    if not flag[0]:
+                        _commit_cursor(cursor_path, intent_path, value, iid)
+                        flag[0] = True
+
+                try:
+                    _execute_intent(
+                        intent,
+                        policy_path=policy_path,
+                        sdk=sdk,
+                        before_send=commit_once,
+                    )
+                except DemoIntentSkipped as exc:
+                    commit_once()
+                    if exc.sent:
+                        completed["tca_receipts"] += 1
+                        completed["order_send_count"] += 1
+                    _log_intent_skip(
+                        policy,
+                        exc.intent_id or intent.intent_id,
+                        str(exc),
+                        sent=exc.sent,
+                    )
+                    completed["entries_skipped"] += 1
+                    continue
                 completed["tca_receipts"] += 1
                 completed["order_send_count"] += 1
             _atomic_json(
