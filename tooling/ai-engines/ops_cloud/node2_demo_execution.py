@@ -39,6 +39,10 @@ _MAX_BINARY_BYTES = 128 * 1024 * 1024
 _MAX_SIGNATURE_BYTES = 32 * 1024
 _MAX_KEY_BYTES = 16 * 1024
 _MAX_SNAPSHOT_AGE_SECONDS = 5
+_MAX_RECONNECT_GRACE_SECONDS = 300
+_SERVER_TIME_FUTURE_TOLERANCE_MS = 2000
+# While armed, the run halts once balance or equity loses 5% of the 10K capital.
+_RUN_LOSS_FLOOR_FRACTION = 0.95
 _LOCK_HANDLES: dict[str, tuple[Any, int | None, Path, int | None, Path]] = {}
 
 T3_ENGINE_SYMBOLS = {
@@ -91,6 +95,19 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 class DemoExecutionContractError(ValueError):
     """Raised whenever a Demo execution precondition is incomplete or invalid."""
+
+
+class DemoAdmissionRejected(DemoExecutionContractError):
+    """Only this intent is refused; no order was sent and the run may continue."""
+
+
+def _server_utc_offset_hours(at_utc: datetime) -> int:
+    """FTMO server time is UTC+3 during US daylight saving and UTC+2 otherwise."""
+    start = datetime(at_utc.year, 3, 8, 7, tzinfo=UTC)
+    start += timedelta(days=(6 - start.weekday()) % 7)
+    end = datetime(at_utc.year, 11, 1, 6, tzinfo=UTC)
+    end += timedelta(days=(6 - end.weekday()) % 7)
+    return 3 if start <= at_utc < end else 2
 
 
 class _DemoPolicyRepositoryUnavailable(RuntimeError):
@@ -326,7 +343,7 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
         or type(executor.get("snapshot_max_age_seconds")) is not int
         or not 0 < executor["snapshot_max_age_seconds"] <= 5
         or type(executor.get("reconnect_grace_seconds")) is not int
-        or not 0 < executor["reconnect_grace_seconds"] <= 30
+        or not 0 < executor["reconnect_grace_seconds"] <= _MAX_RECONNECT_GRACE_SECONDS
     ):
         raise DemoExecutionContractError("Executor must be singular, process-locked, and bounded")
     for key in (
@@ -1437,6 +1454,7 @@ def validate_identity(
     expected_server: str,
     policy: Mapping[str, Any],
     arm: bool = True,
+    require_exact_capital: bool = True,
 ) -> None:
     account = policy["account"]
     if (
@@ -1467,11 +1485,12 @@ def validate_identity(
         raise DemoExecutionContractError("MT5 pre-arm state is not flat and MetaTester-free")
     balance = _finite(identity.balance_usd, "balance_usd")
     equity = _finite(identity.equity_usd, "equity_usd")
-    if (
-        abs(balance - float(account["capital_usd"])) > 0.01
-        or abs(equity - float(account["capital_usd"])) > 0.01
-    ):
-        raise DemoExecutionContractError("Demo 10K capital identity failed")
+    capital = float(account["capital_usd"])
+    if require_exact_capital:
+        if abs(balance - capital) > 0.01 or abs(equity - capital) > 0.01:
+            raise DemoExecutionContractError("Demo 10K capital identity failed")
+    elif min(balance, equity) < capital * _RUN_LOSS_FLOOR_FRACTION:
+        raise DemoExecutionContractError("Demo run loss floor breached")
     captured = _utc(identity.captured_utc, "captured_utc")
     age = datetime.now(UTC) - captured
     if age < timedelta(0) or age > timedelta(
@@ -1722,13 +1741,13 @@ def _collect_mt5_admission_snapshot(
 ) -> BrokerAdmissionSnapshot:
     sdk = importlib.import_module("MetaTrader5")
     if sdk.initialize() is not True:
-        raise DemoExecutionContractError("MT5 admission attach failed")
+        raise DemoAdmissionRejected("MT5 admission attach failed")
     try:
         account = sdk.account_info()
         terminal = sdk.terminal_info()
         positions = sdk.positions_get()
         if account is None or terminal is None or positions is None:
-            raise DemoExecutionContractError("MT5 admission state read failed")
+            raise DemoAdmissionRejected("MT5 admission state read failed")
         account_values = account._asdict()
         terminal_values = terminal._asdict()
         if (
@@ -1737,22 +1756,32 @@ def _collect_mt5_admission_snapshot(
             or type(account_values.get("trade_mode")) is not int
             or account_values["trade_mode"] != DEMO_TRADE_MODE
             or account_values.get("currency") != "USD"
-            or terminal_values.get("connected") is not True
+        ):
+            raise DemoExecutionContractError("MT5 admission account identity drifted")
+        if (
+            terminal_values.get("connected") is not True
             or terminal_values.get("trade_allowed") is not True
         ):
-            raise DemoExecutionContractError("MT5 admission account identity/state drifted")
+            raise DemoAdmissionRejected("MT5 admission terminal state unavailable")
         symbol_info = sdk.symbol_info(admission.symbol)
         tick = sdk.symbol_info_tick(admission.symbol)
         if symbol_info is None or tick is None:
-            raise DemoExecutionContractError("MT5 symbol contract/tick read failed")
+            raise DemoAdmissionRejected("MT5 symbol contract/tick read failed")
         tick_values = tick._asdict()
-        now_ms = int(datetime.now(UTC).timestamp() * 1000)
+        now = datetime.now(UTC)
         tick_time_ms = tick_values.get("time_msc")
-        if (
-            type(tick_time_ms) is not int
-            or not 0 <= now_ms - tick_time_ms <= _MAX_SNAPSHOT_AGE_SECONDS * 1000
+        if type(tick_time_ms) is not int:
+            raise DemoAdmissionRejected("MT5 symbol tick time is invalid")
+        # MT5 tick times are broker server time, not UTC.
+        age_ms = int(now.timestamp() * 1000) - (
+            tick_time_ms - _server_utc_offset_hours(now) * 3_600_000
+        )
+        if not (
+            -_SERVER_TIME_FUTURE_TOLERANCE_MS
+            <= age_ms
+            <= _MAX_SNAPSHOT_AGE_SECONDS * 1000
         ):
-            raise DemoExecutionContractError("MT5 symbol tick is stale or future-dated")
+            raise DemoAdmissionRejected("MT5 symbol tick is stale or future-dated")
         info = symbol_info._asdict()
         order_type = 0 if admission.side == "BUY" else 1
         execution_entry = _finite(
@@ -1773,7 +1802,7 @@ def _collect_mt5_admission_snapshot(
             execution_entry,
         )
         if raw_loss is None or margin is None:
-            raise DemoExecutionContractError("MT5 authoritative loss/margin calculation failed")
+            raise DemoAdmissionRejected("MT5 authoritative loss/margin calculation failed")
         symbol_risk = 0.0
         total_risk = 0.0
         candidate_factors = directional_factor_keys(
@@ -1794,7 +1823,7 @@ def _collect_mt5_admission_snapshot(
                 sl,
             )
             if position_loss is None:
-                raise DemoExecutionContractError("MT5 open-position risk calculation failed")
+                raise DemoAdmissionRejected("MT5 open-position risk calculation failed")
             risk_usd = abs(_finite(position_loss, "position_loss_usd"))
             total_risk += risk_usd
             if item.get("symbol") == admission.symbol:
@@ -1869,7 +1898,8 @@ def validate_admission(
     admission: DemoAdmission,
     *,
     policy_path: Path = DEFAULT_POLICY_PATH,
-) -> None:
+) -> float:
+    """Admit one intent and return the volume to send (never above policy lots)."""
     policy, policy_raw = _load_policy_bytes(policy_path)
     authorization, authorization_sha256 = _load_current_authorization(policy)
     policy_hash = hashlib.sha256(policy_raw).hexdigest()
@@ -1941,7 +1971,7 @@ def validate_admission(
     if age < timedelta(0) or age > timedelta(
         seconds=policy["executor"]["snapshot_max_age_seconds"]
     ):
-        raise DemoExecutionContractError("Broker admission snapshot is stale or future-dated")
+        raise DemoAdmissionRejected("Broker admission snapshot is stale or future-dated")
     if broker.actual_login != authorization.expected_login or broker.actual_server != authorization.expected_server:
         raise DemoExecutionContractError("Broker admission identity drifted")
     entry = _finite(
@@ -1953,12 +1983,12 @@ def validate_admission(
         or (admission.side == "BUY" and sl >= entry)
         or (admission.side == "SELL" and sl <= entry)
     ):
-        raise DemoExecutionContractError(
+        raise DemoAdmissionRejected(
             "Every Demo order requires a directional server SL at the broker entry"
         )
     balance = _finite(broker.balance_usd, "broker balance")
-    if abs(balance - float(policy["account"]["capital_usd"])) > 0.01:
-        raise DemoExecutionContractError("Broker admission balance is not Demo 10K")
+    if balance < float(policy["account"]["capital_usd"]) * _RUN_LOSS_FLOOR_FRACTION:
+        raise DemoExecutionContractError("Broker admission balance breached the loss floor")
     raw_loss = _finite(broker.raw_loss_per_lot_usd, "raw_loss_per_lot_usd")
     margin_per_lot = _finite(broker.margin_per_lot_usd, "margin_per_lot_usd")
     free_margin = _finite(broker.free_margin_usd, "free_margin_usd")
@@ -1973,7 +2003,7 @@ def validate_admission(
         or minimum <= 0
         or maximum < minimum
     ):
-        raise DemoExecutionContractError("Authoritative sizing inputs invalid")
+        raise DemoAdmissionRejected("Authoritative sizing inputs invalid")
     loss_value_per_price = raw_loss / abs(entry - sl)
     if (
         loss_value_per_price
@@ -1981,7 +2011,7 @@ def validate_admission(
         or margin_per_lot
         < T3_ENGINE_MIN_MARGIN_PER_LOT_USD[admission.engine_id]
     ):
-        raise DemoExecutionContractError(
+        raise DemoAdmissionRejected(
             "Authoritative MT5 contract value is below the pinned Core7 floor"
         )
     current_symbol_risk = _finite(
@@ -2009,7 +2039,7 @@ def validate_admission(
         expected_factor_headroom,
     )
     if allowed <= 0:
-        raise DemoExecutionContractError("No policy risk headroom remains")
+        raise DemoAdmissionRejected("No policy risk headroom remains")
     expected = round_volume_down_to_step(
         balance * (allowed / 100.0) * 0.95 / raw_loss,
         step,
@@ -2023,18 +2053,21 @@ def validate_admission(
             minimum,
             maximum,
         )
-    if lots <= 0 or abs(lots - expected) > 1e-9:
-        raise DemoExecutionContractError(
-            f"Proposed lots {lots} differ from authoritative policy lots {expected}"
+    # The EA sizes on its signal price; cap to policy lots instead of rejecting drift.
+    volume = round_volume_down_to_step(min(lots, expected), step, minimum, maximum)
+    if volume <= 0:
+        raise DemoAdmissionRejected(
+            f"No tradable volume: proposed {lots}, authoritative policy lots {expected}"
         )
-    actual_risk_pct = raw_loss * lots / balance * 100.0
+    actual_risk_pct = raw_loss * volume / balance * 100.0
     if (
         actual_risk_pct > expected_symbol_headroom + 1e-6
         or actual_risk_pct > expected_factor_headroom + 1e-6
-        or margin_per_lot * lots > free_margin * 0.85 + 1e-9
+        or margin_per_lot * volume > free_margin * 0.85 + 1e-9
     ):
-        raise DemoExecutionContractError("Admission exceeds authoritative risk/margin limits")
+        raise DemoAdmissionRejected("Admission exceeds authoritative risk/margin limits")
     _validate_staged_binary(policy, authorization)
+    return volume
 
 
 def validate_kill_flat(

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,10 +10,12 @@ import pytest
 from ops_cloud import build_node2_demo_bundle, node2_demo_runner
 from ops_cloud.node2_demo_execution import (
     DemoAccountSnapshot,
+    DemoAdmissionRejected,
     DemoExecutionContractError,
     load_policy,
 )
 from ops_cloud.node2_demo_runner import (
+    DemoIntentSkipped,
     DemoRunnerError,
     _commit_cursor,
     _execute_intent,
@@ -159,6 +162,8 @@ class TransientSdk(FakeSdk):
 def policy_copy(tmp_path):
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     policy["executor"]["runtime_root"] = str(tmp_path / "runtime")
+    policy["executor"]["mt5_files_root"] = str(tmp_path / "mt5-files")
+    policy["executor"]["reconnect_grace_seconds"] = 5
     policy["account"]["expected_login_sha256"] = hashlib.sha256(
         str(LOGIN).encode("ascii")
     ).hexdigest()
@@ -166,6 +171,7 @@ def policy_copy(tmp_path):
     policy_path.write_text(json.dumps(policy, indent=2), encoding="utf-8")
     runtime = tmp_path / "runtime"
     runtime.mkdir()
+    (tmp_path / "mt5-files").mkdir()
     for name in ("bridge_source_filename", "preset_filename"):
         source = POLICY_PATH.parent / policy["executor"][name]
         (runtime / policy["executor"][name]).write_bytes(source.read_bytes())
@@ -990,3 +996,361 @@ def test_intent_csv_rejects_forged_producer_authentication(tmp_path):
     )
     with pytest.raises(DemoRunnerError, match="producer authentication failed"):
         _read_new_intents(intent_path, cursor_path, policy)
+
+
+def test_read_new_intents_skips_high_tick_lag_and_detects_replay(tmp_path):
+    _, policy = policy_copy(tmp_path)
+    intent_path = tmp_path / "intents.csv"
+    cursor_path = tmp_path / "cursor.json"
+    row = sign_row({**valid_row(policy), "tick_lag_ms": "5001"})
+    header = ",".join(row)
+    intent_path.write_text(
+        header + "\n" + ",".join(row[name] for name in row) + "\n",
+        encoding="utf-8",
+    )
+    rows = _read_new_intents(intent_path, cursor_path, policy)
+    assert len(rows) == 1
+    assert isinstance(rows[0][0], DemoIntentSkipped)
+    assert rows[0][0].intent_id == row["intent_id"]
+    _commit_cursor(cursor_path, intent_path, rows[0][1], rows[0][0].intent_id)
+    with intent_path.open("a", encoding="utf-8") as stream:
+        stream.write(",".join(row[name] for name in row) + "\n")
+    with pytest.raises(DemoRunnerError, match="replay"):
+        _read_new_intents(intent_path, cursor_path, policy)
+
+
+def test_send_broker_request_caps_volume_and_skips_admission_rejection(tmp_path):
+    policy_path, _ = policy_copy(tmp_path)
+    sdk = FakeSdk(terminal_trade_allowed=True)
+    admission = SimpleNamespace()
+    req = {"action": sdk.TRADE_ACTION_DEAL, "volume": 0.20, "price": 150.0}
+    _send_broker_request(
+        sdk,
+        lambda _s: req,
+        purpose="ENTRY",
+        admission=admission,
+        policy_path=policy_path,
+        admission_validator=lambda *_a, **_k: 0.15,
+    )
+    assert sdk.sent[0]["volume"] == pytest.approx(0.15)
+    assert req["volume"] == pytest.approx(0.15)
+
+    def reject_intent(*_a, **_k):
+        raise DemoAdmissionRejected("No policy risk headroom remains")
+
+    with pytest.raises(DemoIntentSkipped, match="headroom"):
+        _send_broker_request(
+            sdk,
+            lambda _s: {"action": sdk.TRADE_ACTION_DEAL, "volume": 0.20},
+            purpose="ENTRY",
+            admission=admission,
+            policy_path=policy_path,
+            admission_validator=reject_intent,
+        )
+    assert len(sdk.sent) == 1
+
+
+def test_execute_intent_distinguishes_non_fatal_and_fatal_retcodes(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    intent = parse_intent(valid_row(policy), policy=policy)
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._deal_commission",
+        lambda *_a, **_k: 0.0,
+    )
+
+    class RejectSdk(FakeSdk):
+        def __init__(self, retcode):
+            super().__init__(terminal_trade_allowed=True)
+            self.retcode = retcode
+
+        def order_send(self, request):
+            self.sent.append(dict(request))
+            return NamedTuple(
+                retcode=self.retcode,
+                comment="REJECT",
+                price=0.0,
+                order=1,
+                deal=0,
+            )
+
+    with pytest.raises(DemoIntentSkipped) as exc_info:
+        _execute_intent(
+            intent,
+            policy_path=policy_path,
+            sdk=RejectSdk(10018),
+            admission_validator=lambda *_a, **_k: 0.12,
+        )
+    assert exc_info.value.sent is True
+    tca_path = (
+        Path(policy["executor"]["runtime_root"])
+        / policy["executor"]["tca_filename"]
+    )
+    tca = json.loads(tca_path.read_text(encoding="utf-8").splitlines()[-1])
+    assert tca["volume"] == pytest.approx(0.12)
+    assert tca["retcode"] == 10018
+
+    with pytest.raises(DemoRunnerError) as fatal_info:
+        _execute_intent(
+            intent,
+            policy_path=policy_path,
+            sdk=RejectSdk(10012),
+            admission_validator=lambda *_a, **_k: 0.12,
+        )
+    assert not isinstance(fatal_info.value, DemoIntentSkipped)
+
+
+def test_run_owner_executor_reads_mt5_files_archives_old_and_handles_skips(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    runtime_root = Path(policy["executor"]["runtime_root"])
+    mt5_root = Path(policy["executor"]["mt5_files_root"])
+    stop_path = runtime_root / node2_demo_runner._STOP_FILENAME
+    mt5_intent_path = mt5_root / policy["executor"]["intent_filename"]
+    cursor_path = runtime_root / node2_demo_runner._CURSOR_FILENAME
+    old_csv = b"old-header\nstale-signed-row\n"
+    mt5_intent_path.write_bytes(old_csv)
+    cursor_path.write_text('{"offset":1}', encoding="utf-8")
+
+    # Remove pre-seeded key so _initialize_producer_key runs cleanly.
+    runtime_key = runtime_root / policy["executor"]["producer_key_filename"]
+    runtime_key.unlink()
+
+    sdk = FakeSdk(terminal_trade_allowed=True)
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.validate_arm",
+        lambda _: {
+            "decision": "ARM_ALLOWED",
+            "lease_deadline_utc": (
+                datetime.now(UTC) + timedelta(seconds=30)
+            ).isoformat(),
+            "identity": {"captured_utc": datetime.now(UTC).isoformat()},
+        },
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._flatten_all",
+        lambda *_a, **_k: {"requests_sent": 0},
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._verify_kill_flat",
+        lambda *_a, **_k: {"halted": True},
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._terminal_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.release_executor_lock",
+        lambda _: None,
+    )
+    orig_execute = node2_demo_runner._execute_intent
+
+    def fake_validator(adm, **_k):
+        if adm.proposed_lots == 0.19:
+            raise DemoAdmissionRejected("no headroom")
+        return 0.15
+
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._execute_intent",
+        lambda intent, **kwargs: orig_execute(
+            intent,
+            admission_validator=fake_validator,
+            **kwargs,
+        ),
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._deal_commission",
+        lambda *_a, **_k: 0.0,
+    )
+
+    seeded = [False]
+
+    def fake_sleep(_seconds):
+        if not seeded[0]:
+            key = runtime_key.read_bytes()
+            now_ts = int(time.time())
+            rows = [
+                sign_row(
+                    {
+                        **valid_row(policy),
+                        "utc_ts": str(now_ts - 600),
+                        "intent_id": "intent-STALE-01",
+                    },
+                    key,
+                ),
+                sign_row(
+                    {
+                        **valid_row(policy),
+                        "utc_ts": str(now_ts),
+                        "intent_id": "intent-REJ-0002",
+                        "proposed_lots": "0.19",
+                    },
+                    key,
+                ),
+                sign_row(
+                    {
+                        **valid_row(policy),
+                        "utc_ts": str(now_ts),
+                        "intent_id": "intent-OK-00003",
+                        "proposed_lots": "0.20",
+                    },
+                    key,
+                ),
+            ]
+            header = ",".join(rows[0])
+            mt5_intent_path.write_text(
+                header
+                + "\n"
+                + "\n".join(",".join(r[n] for n in r) for r in rows)
+                + "\n",
+                encoding="utf-8",
+            )
+            seeded[0] = True
+            return
+        stop_path.write_text("STOP\n", encoding="utf-8")
+
+    monkeypatch.setattr("ops_cloud.node2_demo_runner.time.sleep", fake_sleep)
+
+    completed = node2_demo_runner.run_owner_executor(
+        policy_path,
+        poll_seconds=0.5,
+        sdk=sdk,
+    )
+
+    archived_csvs = list(mt5_root.glob("*.archived-*.csv"))
+    assert len(archived_csvs) == 1
+    assert archived_csvs[0].read_bytes() == old_csv
+    assert list(runtime_root.glob("*.archived-*.json"))
+    assert completed["entries_seen"] == 3
+    assert completed["entries_skipped"] == 2
+    assert completed["tca_receipts"] == 1
+    assert completed["order_send_count"] == 1
+    assert len(sdk.sent) == 1
+    assert sdk.sent[0]["volume"] == pytest.approx(0.15)
+    skips = (
+        (runtime_root / node2_demo_runner._SKIPS_FILENAME)
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    assert len(skips) == 2
+
+
+def test_prearm_reconnect_recovers_45s_outage_with_180s_grace(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    policy["executor"]["reconnect_grace_seconds"] = 180
+    policy_path.write_text(json.dumps(policy, indent=2), encoding="utf-8")
+    sdk = TransientSdk(failed_attaches=90)
+    completed = {"entries_seen": 0, "order_send_count": 0}
+    now = [0.0]
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.monotonic",
+        lambda: now[0],
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+    heartbeat = node2_demo_runner._prearm_with_reconnect(
+        policy_path,
+        sdk=sdk,
+        poll_seconds=0.5,
+        deadline=datetime.now(UTC) + timedelta(seconds=300),
+        completed=completed,
+    )
+    assert heartbeat["passed"] is True
+    assert sdk.initialize_attempts == 91
+    assert max(sdk.initialize_timeouts_ms) <= 10_000
+    assert heartbeat["reconnect_diagnostics"]["recovered"] is True
+    assert heartbeat["reconnect_diagnostics"]["elapsed_ms"] == 45_000
+
+
+def test_flatten_all_rejects_disconnected_terminal(tmp_path, monkeypatch):
+    policy_path, _ = policy_copy(tmp_path)
+
+    class DisconnectedSdk(FakeSdk):
+        def terminal_info(self):
+            return NamedTuple(connected=False, trade_allowed=True)
+
+    now = [0.0]
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.monotonic",
+        lambda: now[0],
+    )
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+    with pytest.raises(DemoRunnerError, match="not connected"):
+        node2_demo_runner._flatten_all(
+            DisconnectedSdk(),
+            policy_path=policy_path,
+        )
+
+
+def test_prearm_in_run_allows_drift_within_loss_floor(tmp_path, monkeypatch):
+    policy_path, _ = policy_copy(tmp_path)
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._metatester_processes",
+        lambda: 0,
+    )
+
+    class DriftedSdk(FakeSdk):
+        def __init__(self, balance, equity):
+            super().__init__(terminal_trade_allowed=True)
+            self.balance = balance
+            self.equity = equity
+
+        def account_info(self):
+            return NamedTuple(
+                login=self.login,
+                server="FTMO-Demo",
+                trade_mode=self.trade_mode,
+                currency="USD",
+                leverage=100,
+                balance=self.balance,
+                equity=self.equity,
+                margin_free=self.equity,
+            )
+
+    heartbeat = prearm_once(
+        policy_path,
+        sdk=DriftedSdk(9985.0, 9980.0),
+        arm=True,
+        require_flat=False,
+    )
+    assert heartbeat["passed"] is True
+    with pytest.raises(DemoExecutionContractError, match="loss floor"):
+        prearm_once(
+            policy_path,
+            sdk=DriftedSdk(9600.0, 9490.0),
+            arm=True,
+            require_flat=False,
+        )
+
+
+def test_deal_commission_widens_window_for_server_timezone(monkeypatch):
+    captured = {}
+
+    class SpySdk:
+        def history_deals_get(self, start, end):
+            captured["span"] = end - start
+            return (NamedTuple(order=42, commission=-0.35),)
+
+    fee = node2_demo_runner._deal_commission(SpySdk(), SimpleNamespace(order=42))
+    assert fee == pytest.approx(0.35)
+    assert captured["span"] >= timedelta(days=2)

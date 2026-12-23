@@ -12,14 +12,17 @@ from ops_cloud.node2_demo_execution import (
     BrokerAdmissionSnapshot,
     DemoAccountSnapshot,
     DemoAdmission,
+    DemoAdmissionRejected,
     DemoExecutionContractError,
     OwnerDemoAuthorization,
     _metatester_processes,
+    _server_utc_offset_hours,
     _windows_process_ids,
     directional_factor_keys,
     release_executor_lock,
     validate_admission,
     validate_arm,
+    validate_identity,
     validate_kill_flat,
 )
 
@@ -42,7 +45,7 @@ def test_policy_binds_owner_approved_replacement_demo_login():
 
 @pytest.mark.parametrize(
     "grace_seconds",
-    [0, -1, 31, True, 5.5, None, float("nan"), float("inf")],
+    [0, -1, 301, True, 5.5, None, float("nan"), float("inf")],
 )
 def test_policy_rejects_unbounded_or_poisoned_reconnect_grace(
     tmp_path,
@@ -622,11 +625,20 @@ def test_admission_uses_fresh_broker_specs_and_exact_lots(
         "ops_cloud.node2_demo_execution._collect_mt5_admission_snapshot",
         lambda *args, **kwargs: admission_snapshot(),
     )
-    validate_admission(admission(), policy_path=prepared[0])
+    assert validate_admission(admission(), policy_path=prepared[0]) == pytest.approx(0.20)
+    # Proposed lots above policy lots are capped down instead of rejected.
+    assert validate_admission(
+        admission(proposed_lots=0.21),
+        policy_path=prepared[0],
+    ) == pytest.approx(0.20)
+    assert validate_admission(
+        admission(proposed_lots=0.15),
+        policy_path=prepared[0],
+    ) == pytest.approx(0.15)
     for changes in (
         {"sl_price": 150.0},
         {"side": "BUY", "sl_price": 150.5},
-        {"proposed_lots": 0.21},
+        {"proposed_lots": 0.005},
         {"risk_mult": 4.6},
         {"risk_mult": True},
         {"sl_price": float("inf")},
@@ -645,7 +657,7 @@ def test_admission_rejects_faked_broker_sizing_or_stale_state(
     for snapshot in (
         admission_snapshot(raw_loss_per_lot_usd=0.01),
         admission_snapshot(margin_per_lot_usd=0.01),
-        admission_snapshot(balance_usd=9999.0),
+        admission_snapshot(balance_usd=9000.0),
         admission_snapshot(actual_login=1),
         admission_snapshot(actual_server="FTMO-Real"),
         admission_snapshot(
@@ -661,6 +673,149 @@ def test_admission_rejects_faked_broker_sizing_or_stale_state(
         with pytest.raises(DemoExecutionContractError):
             validate_admission(admission(), policy_path=prepared[0])
     release_executor_lock(prepared[0])
+
+
+def test_server_utc_offset_and_tick_freshness(monkeypatch):
+    assert _server_utc_offset_hours(datetime(2026, 12, 23, 12, tzinfo=UTC)) == 2
+    assert _server_utc_offset_hours(datetime(2026, 7, 15, 12, tzinfo=UTC)) == 3
+
+    class Row:
+        def __init__(self, **values):
+            self.values = values
+
+        def _asdict(self):
+            return dict(self.values)
+
+    def make_sdk(*, tick_age_seconds=1.0, login=EXPECTED_LOGIN, connected=True):
+        now = datetime.now(UTC)
+        offset_ms = _server_utc_offset_hours(now) * 3_600_000
+        tick_msc = int(now.timestamp() * 1000) + offset_ms - int(tick_age_seconds * 1000)
+
+        class Sdk:
+            @staticmethod
+            def initialize():
+                return True
+
+            @staticmethod
+            def shutdown():
+                return True
+
+            @staticmethod
+            def account_info():
+                return Row(
+                    login=login,
+                    server=EXPECTED_SERVER,
+                    trade_mode=0,
+                    currency="USD",
+                    balance=10000.0,
+                    margin_free=10000.0,
+                )
+
+            @staticmethod
+            def terminal_info():
+                return Row(connected=connected, trade_allowed=True)
+
+            @staticmethod
+            def positions_get():
+                return ()
+
+            @staticmethod
+            def symbol_info(_sym):
+                return Row(volume_min=0.01, volume_step=0.01, volume_max=50.0)
+
+            @staticmethod
+            def symbol_info_tick(_sym):
+                return Row(bid=149.99, ask=150.01, time_msc=tick_msc)
+
+            @staticmethod
+            def order_calc_profit(*_args):
+                return -333.0
+
+            @staticmethod
+            def order_calc_margin(*_args):
+                return 1000.0
+
+        return Sdk()
+
+    monkeypatch.setattr(
+        node2_demo_execution.importlib,
+        "import_module",
+        lambda _name: make_sdk(tick_age_seconds=1.0),
+    )
+    snap = node2_demo_execution._collect_mt5_admission_snapshot(
+        admission(),
+        expected_login=EXPECTED_LOGIN,
+        expected_server=EXPECTED_SERVER,
+    )
+    assert snap.execution_entry_price == pytest.approx(150.01)
+
+    monkeypatch.setattr(
+        node2_demo_execution.importlib,
+        "import_module",
+        lambda _name: make_sdk(tick_age_seconds=10.0),
+    )
+    with pytest.raises(DemoAdmissionRejected, match="stale"):
+        node2_demo_execution._collect_mt5_admission_snapshot(
+            admission(),
+            expected_login=EXPECTED_LOGIN,
+            expected_server=EXPECTED_SERVER,
+        )
+
+    monkeypatch.setattr(
+        node2_demo_execution.importlib,
+        "import_module",
+        lambda _name: make_sdk(connected=False),
+    )
+    with pytest.raises(DemoAdmissionRejected, match="terminal state"):
+        node2_demo_execution._collect_mt5_admission_snapshot(
+            admission(),
+            expected_login=EXPECTED_LOGIN,
+            expected_server=EXPECTED_SERVER,
+        )
+
+    monkeypatch.setattr(
+        node2_demo_execution.importlib,
+        "import_module",
+        lambda _name: make_sdk(login=EXPECTED_LOGIN + 1),
+    )
+    with pytest.raises(DemoExecutionContractError, match="identity drifted"):
+        node2_demo_execution._collect_mt5_admission_snapshot(
+            admission(),
+            expected_login=EXPECTED_LOGIN,
+            expected_server=EXPECTED_SERVER,
+        )
+
+
+def test_validate_identity_in_run_allows_drift_within_loss_floor(tmp_path):
+    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+    policy["executor"]["runtime_root"] = str(tmp_path / "runtime")
+    policy["executor"]["mt5_files_root"] = str(tmp_path / "mt5-files")
+    validate_identity(
+        identity(balance_usd=9980.0, equity_usd=9975.0),
+        expected_login=EXPECTED_LOGIN,
+        expected_server=EXPECTED_SERVER,
+        policy=policy,
+        arm=True,
+        require_exact_capital=False,
+    )
+    with pytest.raises(DemoExecutionContractError, match="loss floor"):
+        validate_identity(
+            identity(balance_usd=9550.0, equity_usd=9499.0),
+            expected_login=EXPECTED_LOGIN,
+            expected_server=EXPECTED_SERVER,
+            policy=policy,
+            arm=True,
+            require_exact_capital=False,
+        )
+    with pytest.raises(DemoExecutionContractError, match="capital identity"):
+        validate_identity(
+            identity(balance_usd=9980.0, equity_usd=9980.0),
+            expected_login=EXPECTED_LOGIN,
+            expected_server=EXPECTED_SERVER,
+            policy=policy,
+            arm=True,
+            require_exact_capital=True,
+        )
 
 
 def test_admission_rejects_expired_or_replaced_executor_lease(
