@@ -1002,10 +1002,17 @@ def _send_broker_request(
 
 
 def _signed_pnl(sdk: Any, side: str, symbol: str, lots: float, first: float, last: float) -> float:
+    first = _finite(first, "tca_first_price")
+    last = _finite(last, "tca_last_price")
+    # Zero price distance has zero PnL; MT5 order_calc_profit may return None when first == last.
+    if abs(first - last) <= 1e-12:
+        return 0.0
     order_type = sdk.ORDER_TYPE_BUY if side == "BUY" else sdk.ORDER_TYPE_SELL
     value = sdk.order_calc_profit(order_type, symbol, lots, first, last)
     if value is None:
-        raise DemoRunnerError("MT5 order_calc_profit failed for TCA")
+        raise DemoRunnerError(
+            f"MT5 order_calc_profit failed for TCA ({_sdk_last_error(sdk)})"
+        )
     return _finite(value, "tca_profit")
 
 
@@ -1148,38 +1155,53 @@ def _execute_intent(
         )
         spread_cost = 0.0
         slippage_cost = 0.0
+        commission = 0.0
+        tca_calc_errors: list[str] = []
         if success:
             mid = (
                 _finite(tick._asdict()["ask"], "tick.ask")
                 + _finite(tick._asdict()["bid"], "tick.bid")
             ) / 2.0
-            spread_cost = max(
-                0.0,
-                -_signed_pnl(
-                    sdk,
-                    intent.side,
-                    intent.symbol,
-                    sent_volume,
-                    mid,
-                    request_price,
-                ),
-            )
-            slippage_cost = max(
-                0.0,
-                -_signed_pnl(
-                    sdk,
-                    intent.side,
-                    intent.symbol,
-                    sent_volume,
-                    request_price,
-                    fill_price,
-                ),
-            )
-        commission = _deal_commission(sdk, result) if success else 0.0
+            try:
+                spread_cost = max(
+                    0.0,
+                    -_signed_pnl(
+                        sdk,
+                        intent.side,
+                        intent.symbol,
+                        sent_volume,
+                        mid,
+                        request_price,
+                    ),
+                )
+            except Exception as exc:
+                tca_calc_errors.append(f"spread:{type(exc).__name__}:{str(exc)[:256]}")
+            try:
+                slippage_cost = max(
+                    0.0,
+                    -_signed_pnl(
+                        sdk,
+                        intent.side,
+                        intent.symbol,
+                        sent_volume,
+                        request_price,
+                        fill_price,
+                    ),
+                )
+            except Exception as exc:
+                tca_calc_errors.append(f"slippage:{type(exc).__name__}:{str(exc)[:256]}")
+            try:
+                commission = _deal_commission(sdk, result)
+            except Exception as exc:
+                tca_calc_errors.append(f"commission:{type(exc).__name__}:{str(exc)[:256]}")
         modeled_1x = spread_cost + commission
         observed = modeled_1x + slippage_cost
         ratio = observed / max(modeled_1x, 1e-9)
-        cost_band = "1.5x" if abs(ratio - 1.5) < abs(ratio - 1.0) else "1.0x"
+        cost_band = (
+            "UNKNOWN"
+            if tca_calc_errors
+            else ("1.5x" if abs(ratio - 1.5) < abs(ratio - 1.0) else "1.0x")
+        )
         receipt = {
             "schema": "node2-t3-demo-tca-v1",
             "captured_utc": datetime.now(UTC).isoformat(),
@@ -1197,6 +1219,7 @@ def _execute_intent(
             "modeled_friction_1x_usd": modeled_1x,
             "modeled_friction_1_5x_usd": modeled_1x * 1.5,
             "nearest_cost_band": cost_band,
+            "tca_calc_errors": tca_calc_errors,
             "retcode": retcode,
             "retcode_comment": values.get("comment"),
             "order": values.get("order"),
