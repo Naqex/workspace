@@ -931,3 +931,100 @@ def test_factor_cluster_bindings_include_cross_symbol_correlations():
     assert "USD_LONG" in directional_factor_keys("USDCAD", "BUY")
     assert "USD_LONG" in directional_factor_keys("GBPUSD", "SELL")
     assert "INDEX_LONG" in directional_factor_keys("US100.cash", "BUY")
+
+
+def test_engine_base_risk_matches_ea_signals_header():
+    import re
+    from pathlib import Path
+    from ops_cloud.node2_demo_execution import T3_ENGINE_BASE_RISK_PCT
+
+    header = (
+        Path(__file__).resolve().parents[2]
+        / "exports"
+        / "Include"
+        / "Naqex_Signals_7E.mqh"
+    ).read_text(encoding="utf-8")
+    matches = re.findall(
+        r"m_baseRisk\[\d+\]\s*=\s*([0-9.]+);\s*//\s*(E\d+_[A-Z0-9_]+)",
+        header,
+    )
+    assert len(matches) == 7
+    ea_risks = {engine_id: float(risk) for risk, engine_id in matches}
+    assert T3_ENGINE_BASE_RISK_PCT == ea_risks
+
+
+def test_collect_admission_snapshot_handles_breakeven_open_position(monkeypatch):
+    from datetime import UTC, datetime
+    from ops_cloud import node2_demo_execution as mod
+
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+
+    class Record:
+        def __init__(self, **values):
+            self._values = values
+
+        def _asdict(self):
+            return dict(self._values)
+
+    class BreakevenSdk:
+        def initialize(self):
+            return True
+
+        def shutdown(self):
+            return True
+
+        def account_info(self):
+            return Record(
+                login=123456,
+                server="FTMO-Demo",
+                trade_mode=0,
+                currency="USD",
+                balance=10000.0,
+                margin_free=9500.0,
+            )
+
+        def terminal_info(self):
+            return Record(connected=True, trade_allowed=True)
+
+        def positions_get(self):
+            return (
+                Record(
+                    type=0,
+                    symbol="USDJPY",
+                    volume=0.5,
+                    price_open=160.123,
+                    sl=160.123,
+                ),
+            )
+
+        def symbol_info(self, _symbol):
+            return Record(volume_min=0.01, volume_step=0.01, volume_max=50.0)
+
+        def symbol_info_tick(self, _symbol):
+            server_ms = now_ms + mod._server_utc_offset_hours(datetime.now(UTC)) * 3_600_000
+            return Record(time_msc=server_ms, ask=160.200, bid=160.190)
+
+        def order_calc_profit(self, _type, _sym, _vol, first, last):
+            if abs(first - last) <= 1e-12:
+                return None
+            return -500.0
+
+        def order_calc_margin(self, *_args):
+            return 1000.0
+
+    monkeypatch.setattr(mod.importlib, "import_module", lambda _name: BreakevenSdk())
+    admission = DemoAdmission(
+        engine_id="E1_USDJPY_TOKYO",
+        symbol="USDJPY",
+        side="BUY",
+        sl_price=159.900,
+        risk_mult=1.0,
+        proposed_lots=0.1,
+    )
+    snapshot = mod._collect_mt5_admission_snapshot(
+        admission,
+        expected_login=123456,
+        expected_server="FTMO-Demo",
+    )
+    assert snapshot.total_open_risk_pct == 0.0
+    assert snapshot.current_symbol_risk_pct == 0.0

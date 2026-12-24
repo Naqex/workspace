@@ -913,6 +913,32 @@ def _commit_cursor(
     )
 
 
+def _deviation_points(symbol: str) -> int:
+    """Match CNaqexPropGuard::RecommendedDeviationPoints (avoid matching USDJPY as US*)."""
+    upper = symbol.upper()
+    if any(
+        token in upper
+        for token in (
+            "US100",
+            "NAS100",
+            "NDX",
+            "USTEC",
+            "US500",
+            "SPX",
+            "US30",
+            "GER40",
+            "DE40",
+            "DAX",
+            "UK100",
+            "FTSE",
+        )
+    ):
+        return 450
+    if "XAU" in upper or "XAG" in upper:
+        return 80
+    return 35
+
+
 def _filling_mode(sdk: Any, symbol_info: Any) -> int:
     filling = int(symbol_info._asdict()["filling_mode"])
     candidates = (
@@ -1092,6 +1118,12 @@ def _execute_intent(
                     intent_id=intent.intent_id,
                 )
             fresh_price = _request_price(fresh_tick, intent.side)
+            digits = fresh_symbol._asdict().get("digits")
+            sl_price = (
+                round(intent.sl_price, digits)
+                if type(digits) is int and digits >= 0
+                else intent.sl_price
+            )
             context["symbol_info"] = fresh_symbol
             context["tick"] = fresh_tick
             context["request_price"] = fresh_price
@@ -1104,11 +1136,9 @@ def _execute_intent(
                 if intent.side == "BUY"
                 else attached_sdk.ORDER_TYPE_SELL,
                 "price": fresh_price,
-                "sl": intent.sl_price,
+                "sl": sl_price,
                 "tp": 0.0,
-                "deviation": 450
-                if intent.symbol.startswith("US")
-                else 35,
+                "deviation": _deviation_points(intent.symbol),
                 "magic": intent.magic,
                 "comment": intent.intent_id[:31],
                 "type_time": attached_sdk.ORDER_TIME_GTC,
@@ -1281,20 +1311,28 @@ def _flatten_all(
             raise DemoRunnerError("MT5 kill-flat state read failed")
         for position in positions:
             values = position._asdict()
+            symbol = str(values["symbol"])
+            symbol_info = sdk.symbol_info(symbol)
+            filling_mode = sdk.ORDER_FILLING_IOC
+            if symbol_info is not None:
+                try:
+                    filling_mode = _filling_mode(sdk, symbol_info)
+                except DemoRunnerError:
+                    filling_mode = sdk.ORDER_FILLING_IOC
             request = {
                 "action": sdk.TRADE_ACTION_DEAL,
                 "position": int(values["ticket"]),
-                "symbol": values["symbol"],
+                "symbol": symbol,
                 "volume": float(values["volume"]),
                 "type": sdk.ORDER_TYPE_SELL
                 if int(values["type"]) == sdk.POSITION_TYPE_BUY
                 else sdk.ORDER_TYPE_BUY,
                 "price": 0.0,
-                "deviation": 450,
+                "deviation": _deviation_points(symbol),
                 "magic": int(values["magic"]),
                 "comment": "NODE2_KILL_FLAT",
                 "type_time": sdk.ORDER_TIME_GTC,
-                "type_filling": sdk.ORDER_FILLING_IOC,
+                "type_filling": filling_mode,
             }
             result = _send_broker_request(
                 sdk,

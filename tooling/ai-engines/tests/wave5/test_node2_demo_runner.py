@@ -1407,3 +1407,71 @@ def test_execute_intent_does_not_abort_when_post_fill_tca_calc_fails(
     assert any(err.startswith("spread:") for err in receipt["tca_calc_errors"])
     assert any(err.startswith("commission:") for err in receipt["tca_calc_errors"])
     assert "simulated calc failure" in receipt["tca_calc_errors"][0]
+
+
+def test_deviation_points_distinguishes_fx_from_indices():
+    assert node2_demo_runner._deviation_points("USDJPY") == 35
+    assert node2_demo_runner._deviation_points("GBPUSD") == 35
+    assert node2_demo_runner._deviation_points("EURJPY") == 35
+    assert node2_demo_runner._deviation_points("US100.cash") == 450
+    assert node2_demo_runner._deviation_points("XAUUSD") == 80
+
+
+def test_execute_intent_rounds_sl_to_symbol_digits(tmp_path):
+    policy_path, policy = policy_copy(tmp_path)
+    row = valid_row(policy)
+    row["sl_price"] = "149.50045678"
+    intent = parse_intent(row, policy=policy)
+
+    class DigitsSdk(FakeSdk):
+        def symbol_info(self, symbol):
+            info = super().symbol_info(symbol)._asdict()
+            info["digits"] = 3
+            return NamedTuple(**info)
+
+    sdk = DigitsSdk(terminal_trade_allowed=True)
+    receipt = _execute_intent(
+        intent,
+        policy_path=policy_path,
+        sdk=sdk,
+        admission_validator=lambda *_a, **_k: 0.15,
+    )
+    assert receipt["success"] is True
+    assert sdk.sent[0]["sl"] == 149.5
+    assert sdk.sent[0]["deviation"] == 35
+
+
+def test_flatten_all_uses_symbol_filling_mode_and_deviation(tmp_path):
+    policy_path, _ = policy_copy(tmp_path)
+
+    class FokPositionSdk(FakeSdk):
+        POSITION_TYPE_BUY = 0
+
+        def __init__(self):
+            super().__init__(terminal_trade_allowed=True)
+            self._calls = 0
+
+        def positions_get(self):
+            self._calls += 1
+            if self._calls <= 2:
+                return (
+                    NamedTuple(
+                        ticket=77,
+                        symbol="US100.cash",
+                        volume=0.1,
+                        type=0,
+                        magic=101,
+                    ),
+                )
+            return ()
+
+        def symbol_info(self, symbol):
+            info = super().symbol_info(symbol)._asdict()
+            info["filling_mode"] = 1  # FOK only
+            return NamedTuple(**info)
+
+    sdk = FokPositionSdk()
+    out = node2_demo_runner._flatten_all(sdk, policy_path=policy_path)
+    assert out["requests_sent"] == 1
+    assert sdk.sent[0]["type_filling"] == sdk.ORDER_FILLING_FOK
+    assert sdk.sent[0]["deviation"] == 450
