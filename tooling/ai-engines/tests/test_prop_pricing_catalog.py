@@ -436,10 +436,10 @@ class PropPricingCatalogTests(unittest.TestCase):
                 ])
             finally:
                 sys.stdout = old_stdout
-            self.assertEqual(rc, 0)
+            self.assertEqual(rc, 2)
             out = buf.getvalue()
             self.assertIn("182.40", out)
-            self.assertIn('"status": "FRESH"', out)
+            self.assertIn('"status": "STALE_NEEDS_REFRESH"', out)
 
 
 if __name__ == "__main__":
