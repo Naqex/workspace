@@ -352,3 +352,77 @@ def test_deadman_opsec_rdp_hint_env_and_secret_error_scrubbing(monkeypatch):
     assert "SuperSecretWebhookToken" not in joined
     assert "<REDACTED" in joined
 
+
+def test_deadman_red_news_reminders_and_scheduled_digests(tmp_path):
+    # Monday 2026-12-28 00:05 UTC = 07:05 VN
+    monday_ts = 1_798_416_300.0
+    cal = tmp_path / "cal.json"
+    cal.write_text(
+        json.dumps(
+            {
+                "events": [
+                    {
+                        "utc_ts": int(monday_ts + 1800),
+                        "utc_iso": "2026-12-28T00:35:00Z",
+                        "ccy": "USD",
+                        "event": "TEST_CPI_A",
+                        "confidence": "OFFICIAL",
+                    },
+                    {
+                        "utc_ts": int(monday_ts + 1800),
+                        "utc_iso": "2026-12-28T00:35:00Z",
+                        "ccy": "USD",
+                        "event": "TEST_PPI_B",
+                        "confidence": "OFFICIAL",
+                    },
+                    {
+                        "utc_ts": int(monday_ts + 2 * 86_400 + 3600),
+                        "utc_iso": "2026-12-30T01:05:00Z",
+                        "ccy": "GBP",
+                        "event": "TEST_BOE_NOTE",
+                        "confidence": "OFFICIAL",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    now_box = [monday_ts]
+    sent: list[str] = []
+
+    def fake_send(msg: str) -> dict:
+        sent.append(msg)
+        return {"sent": ["telegram"], "errors": [], "configured": True}
+
+    mon = deadman_app.DeadmanMonitor(
+        ingest_token="tok",
+        view_token="vtok",
+        alert_sender=fake_send,
+        clock_fn=lambda: now_box[0],
+        calendar_path=cal,
+        enable_red_news_alerts=True,
+        enable_scheduled_digests=True,
+        red_news_lead_min=60,
+    )
+    # 1. Grouped red-news reminder fires once and deduplicates on rerun.
+    keys1 = mon.check_red_news_reminders()
+    assert keys1 == [f"news:{int(monday_ts + 1800)}"]
+    assert len(sent) == 1
+    assert "TEST_CPI_A" in sent[0] and "TEST_PPI_B" in sent[0]
+    assert mon.check_red_news_reminders() == []
+
+    # 2. Monday 07:05 VN fires WEEKLY digest only, deduplicated on rerun.
+    w_keys = mon.check_scheduled_digests()
+    assert len(w_keys) == 1 and w_keys[0].startswith("weekly:")
+    assert "BÁO CÁO TUẦN" in sent[-1]
+    assert "TEST_BOE_NOTE" in sent[-1]
+    assert mon.check_scheduled_digests() == []
+
+    # 3. Tuesday 07:05 VN fires DAILY digest once.
+    now_box[0] = monday_ts + 86_400
+    d_keys = mon.check_scheduled_digests()
+    assert d_keys == ["daily:2026-12-29"]
+    assert "BÁO CÁO NGÀY" in sent[-1]
+    assert mon.check_scheduled_digests() == []
+
+
