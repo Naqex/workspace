@@ -262,6 +262,60 @@ class Mql5ParityAndDeploymentKitTests(unittest.TestCase):
             self.assertIn("ORPHAN_NO_SL_POSITIONS", joined)
             self.assertIn("RISK_REGIME=RED_BRAKE", joined)
 
+            # 2b. FTMO UTC+2 frozen quote + compound regime RED_BRAKE+PROFIT_LOCK -> WARNING, exit 1
+            # 1795450000 is 2026-11-23T16:06:40Z (Monday market hours, winter UTC+2 -> server = +7200s)
+            frozen_server_qts = now_ts + 7200 - 1200  # 20 min stale in server time
+            hb.write_text(
+                json.dumps(
+                    {
+                        "utc_ts": now_ts - 15,
+                        "account_server": "FTMO-Demo",
+                        "quote_ts": frozen_server_qts,
+                        "terminal_connected": True,
+                        "positions_state": "CONFIRMED",
+                        "balance": 10500.0,
+                        "equity": 10100.0,
+                        "daily_dd_pct": 1.0,
+                        "static_dd_pct": 3.8,
+                        "regime": "RED_BRAKE+PROFIT_LOCK",
+                        "risk_mult": 0.3,
+                        "kill_switch": False,
+                        "open_positions": 0,
+                        "orphan_no_sl": 0,
+                        "dry_run": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_ftmo = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ps_script),
+                    "-SkipProcessCheck",
+                    "-HeartbeatPath",
+                    str(hb),
+                    "-StateDir",
+                    str(state),
+                    "-NowUtcOverride",
+                    str(now_ts),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(p_ftmo.returncode, 1, p_ftmo.stderr)
+            out_ftmo = json.loads(p_ftmo.stdout)
+            self.assertEqual(out_ftmo["status"], "WARNING")
+            ftmo_joined = " | ".join(out_ftmo["alerts"])
+            self.assertIn("QUOTE_FEED_STALE", ftmo_joined)
+            self.assertIn("broker_utc_offset=2h", ftmo_joined)
+            self.assertIn("RISK_REGIME=RED_BRAKE+PROFIT_LOCK", ftmo_joined)
+
             # 3. Log rotation check (seed oversized log > 100 bytes and run non-dry-run with healthy hb)
             hb.write_text(
                 json.dumps(

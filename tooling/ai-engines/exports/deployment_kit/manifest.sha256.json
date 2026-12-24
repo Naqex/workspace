@@ -253,8 +253,8 @@
       "bytes": 8323
     },
     "tooling/ai-engines/exports/deployment_kit/ops_watchdog/naqex_mt5_watchdog.ps1": {
-      "sha256": "c6f6ca558e9338cbaf0395790e1bd9787d4ebc2d34497f753da364e3fdb8e3ef",
-      "bytes": 11994
+      "sha256": "739fef058cb201ea54ee5d3ee5fbc4117a2a65703ffb2807108e1f0a8e6c69d8",
+      "bytes": 12890
     },
     "tooling/ai-engines/exports/deployment_kit/vps_kit/sync_updated_ex5_when_flat.ps1": {
       "sha256": "7c0087103512cd66ac92c73c839ad83a6a10515ed2f0d29bd7279be12179ebf7",
