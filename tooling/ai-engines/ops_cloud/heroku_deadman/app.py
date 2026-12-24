@@ -27,6 +27,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import re
 import threading
 import time
@@ -46,6 +47,8 @@ DEFAULT_ALERT_COOLDOWN_SEC: int = 900
 MAX_HISTORY_PER_NODE: int = 200
 MAX_PG_HEARTBEAT_ROWS: int = 10_000
 VN_TZ = timezone(timedelta(hours=7))
+DEFAULT_CALENDAR_PATH: Path = Path(__file__).resolve().parent / "red_news_calendar.json"
+DEFAULT_RED_NEWS_LEAD_MIN: int = 60
 
 
 def format_duration_vi(seconds: float) -> str:
@@ -270,6 +273,12 @@ class PostgresStore:
                     dispatch_json TEXT NOT NULL
                 );
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS naqex_digest_state (
+                    key TEXT PRIMARY KEY,
+                    sent_ts DOUBLE PRECISION NOT NULL
+                );
+            """)
 
     def load_state(self) -> tuple[dict[str, NodeState], list[dict[str, Any]]]:
         nodes: dict[str, NodeState] = {}
@@ -407,6 +416,32 @@ class PostgresStore:
             cur.execute("DELETE FROM naqex_nodes WHERE account_label = %s", (account_label,))
             return bool(cur.rowcount and cur.rowcount > 0)
 
+    def load_sent_keys(self) -> set[str]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT key FROM naqex_digest_state")
+            return {str(r[0]) for r in cur.fetchall()}
+
+    def mark_key_sent(self, key: str, ts: float) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO naqex_digest_state (key, sent_ts) VALUES (%s, %s)
+                ON CONFLICT (key) DO UPDATE SET sent_ts = EXCLUDED.sent_ts
+                """,
+                (key, ts),
+            )
+
+    def digest_stats(self, since_ts: float) -> dict[str, int]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM naqex_heartbeat_log WHERE ts >= %s", (since_ts,))
+            hb_row = cur.fetchone()
+            cur.execute("SELECT COUNT(*) FROM naqex_alert_log WHERE ts >= %s", (since_ts,))
+            al_row = cur.fetchone()
+            return {
+                "heartbeats": int(hb_row[0]) if hb_row else 0,
+                "alerts": int(al_row[0]) if al_row else 0,
+            }
+
 
 _TG_BOT_TOKEN_RE = re.compile(r"(?:bot)?\b\d{6,}:[A-Za-z0-9_-]{10,}\b")
 _SENSITIVE_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
@@ -496,6 +531,10 @@ class DeadmanMonitor:
         alert_sender: Callable[[str], dict[str, Any]] | None = None,
         clock_fn: Callable[[], float] = time.time,
         pg_store: PostgresStore | None = None,
+        calendar_path: Path | None = None,
+        enable_red_news_alerts: bool = False,
+        enable_scheduled_digests: bool = False,
+        red_news_lead_min: int = DEFAULT_RED_NEWS_LEAD_MIN,
     ) -> None:
         self.ingest_token = ingest_token.strip()
         self.view_token = view_token.strip()
@@ -513,6 +552,11 @@ class DeadmanMonitor:
         self._nodes: dict[str, NodeState] = {}
         self._channel_cooldown: dict[tuple[str, str, str], float] = {}
         self.alerts_emitted: deque[dict[str, Any]] = deque(maxlen=100)
+        self.enable_red_news_alerts = bool(enable_red_news_alerts)
+        self.enable_scheduled_digests = bool(enable_scheduled_digests)
+        self.red_news_lead_sec = max(5, int(red_news_lead_min)) * 60
+        self._sent_keys: set[str] = set()
+        self._calendar_events: list[dict[str, Any]] = self._load_calendar(calendar_path)
 
         if self._store is not None:
             try:
@@ -520,8 +564,200 @@ class DeadmanMonitor:
                 self._nodes.update(loaded_nodes)
                 for a in loaded_alerts:
                     self.alerts_emitted.append(a)
+                self._sent_keys.update(self._store.load_sent_keys())
             except Exception as exc:
                 print(f"[WARN] Postgres load_state failed, continuing in-memory: {exc}", flush=True)
+
+    @staticmethod
+    def _load_calendar(calendar_path: Path | None) -> list[dict[str, Any]]:
+        if calendar_path is None or not calendar_path.is_file():
+            return []
+        try:
+            raw = json.loads(calendar_path.read_text(encoding="utf-8"))
+            events = raw.get("events", []) if isinstance(raw, dict) else []
+            out: list[dict[str, Any]] = []
+            for ev in events:
+                if isinstance(ev, dict) and isinstance(ev.get("utc_ts"), (int, float)):
+                    out.append(
+                        {
+                            "utc_ts": int(ev["utc_ts"]),
+                            "utc_iso": str(ev.get("utc_iso") or ""),
+                            "ccy": str(ev.get("ccy") or "").upper(),
+                            "event": str(ev.get("event") or ""),
+                            "confidence": str(ev.get("confidence") or ""),
+                        }
+                    )
+            out.sort(key=lambda x: (x["utc_ts"], x["ccy"], x["event"]))
+            return out
+        except Exception as exc:
+            print(f"[WARN] Calendar load failed ({exc}); red-news reminders disabled.", flush=True)
+            return []
+
+    def upcoming_red_news(self, days: int = 7, now_ts: float | None = None) -> list[dict[str, Any]]:
+        now = float(self._clock() if now_ts is None else now_ts)
+        end = now + max(1, int(days)) * 86_400
+        out: list[dict[str, Any]] = []
+        for ev in self._calendar_events:
+            ts = ev["utc_ts"]
+            if now <= ts <= end:
+                dt_vn = datetime.fromtimestamp(ts, VN_TZ)
+                out.append(
+                    {
+                        **ev,
+                        "vn_time": dt_vn.strftime("%d/%m %H:%M VN"),
+                        "in_minutes": int((ts - now) // 60),
+                    }
+                )
+        return out
+
+    def _send_deduped_notice(self, key: str, plain: str, html_text: str, now: float) -> bool:
+        with self._lock:
+            if key in self._sent_keys:
+                return False
+        if self._alert_sender == self._default_alert_sender:
+            res = self._default_alert_sender(plain, html_text=html_text)
+        else:
+            res = self._alert_sender(html_text or plain)
+        has_errors = bool(res.get("errors")) if isinstance(res, dict) else False
+        sent_list = list(res.get("sent") or []) if isinstance(res, dict) else []
+        is_configured = bool(res.get("configured", True)) if isinstance(res, dict) else True
+        if (not has_errors and sent_list) or (not is_configured):
+            with self._lock:
+                self._sent_keys.add(key)
+            if self._store is not None:
+                try:
+                    self._store.mark_key_sent(key, now)
+                except Exception:
+                    pass
+            return True
+        return False
+
+    def check_red_news_reminders(self) -> list[str]:
+        if not self.enable_red_news_alerts or not self._calendar_events:
+            return []
+        now = float(self._clock())
+        hi = now + self.red_news_lead_sec
+        grouped: dict[int, list[dict[str, Any]]] = {}
+        for ev in self._calendar_events:
+            ts = ev["utc_ts"]
+            if now < ts <= hi:
+                grouped.setdefault(ts, []).append(ev)
+        sent_keys: list[str] = []
+        for ts in sorted(grouped):
+            key = f"news:{ts}"
+            with self._lock:
+                if key in self._sent_keys:
+                    continue
+            items = grouped[ts]
+            mins_left = max(1, int(round((ts - now) / 60.0)))
+            dt_vn = datetime.fromtimestamp(ts, VN_TZ).strftime("%d/%m %H:%M VN")
+            lines_plain = [f"NHẮC TIN ĐỎ ({dt_vn}, còn ~{mins_left} phút):"]
+            lines_html = [f"📅 <b>NHẮC TIN ĐỎ ({html.escape(dt_vn)}, còn ~{mins_left} phút)</b>"]
+            for it in items:
+                label = f"{it['ccy']}: {it['event']}"
+                lines_plain.append(f"- {label}")
+                lines_html.append(f"• <code>{html.escape(label)}</code>")
+            if self._send_deduped_notice(key, "\n".join(lines_plain), "\n".join(lines_html), now):
+                sent_keys.append(key)
+        return sent_keys
+
+    def _window_stats(self, since_ts: float) -> dict[str, int]:
+        if self._store is not None:
+            try:
+                return self._store.digest_stats(since_ts)
+            except Exception:
+                pass
+        with self._lock:
+            al_cnt = 0
+            for rec in self.alerts_emitted:
+                try:
+                    t = datetime.strptime(str(rec.get("utc", "")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+                    if t >= since_ts:
+                        al_cnt += 1
+                except Exception:
+                    continue
+            hb_cnt = sum(
+                1 for n in self._nodes.values() for h in n.history if float(h.get("ts", 0.0)) >= since_ts
+            )
+        return {"heartbeats": hb_cnt, "alerts": al_cnt}
+
+    def check_scheduled_digests(self) -> list[str]:
+        if not self.enable_scheduled_digests:
+            return []
+        now = float(self._clock())
+        dt_utc = datetime.fromtimestamp(now, timezone.utc)
+        dt_vn = datetime.fromtimestamp(now, VN_TZ)
+        # 00:00..00:20 UTC = 07:00..07:20 VN, weekdays only.
+        if dt_utc.weekday() > 4 or dt_utc.hour != 0 or dt_utc.minute >= 20:
+            return []
+        snap = self.snapshot()
+        nodes = snap.get("nodes", [])
+        node_summary = (
+            ", ".join(f"{n['account_label']}={n['status']}" for n in nodes)
+            if nodes
+            else "Chưa có node gửi nhịp"
+        )
+        sent_keys: list[str] = []
+        if dt_utc.weekday() == 0:
+            iso_year, iso_week, _ = dt_vn.isocalendar()
+            key = f"weekly:{iso_year}-W{iso_week:02d}"
+            with self._lock:
+                if key in self._sent_keys:
+                    return []
+            stats = self._window_stats(now - 7 * 86_400)
+            upcoming = self.upcoming_red_news(days=7, now_ts=now)
+            lines_plain = [
+                f"BÁO CÁO TUẦN ({dt_vn.strftime('%d/%m/%Y')} 07:00 VN)",
+                f"Trạng thái: {node_summary}",
+                f"7 ngày qua: {stats['heartbeats']} nhịp tim | {stats['alerts']} cảnh báo",
+                f"Tin đỏ 7 ngày tới: {len(upcoming)} sự kiện",
+            ]
+            lines_html = [
+                f"📊 <b>BÁO CÁO TUẦN ({html.escape(dt_vn.strftime('%d/%m/%Y'))} 07:00 VN)</b>",
+                f"• Trạng thái: <code>{html.escape(node_summary)}</code>",
+                f"• 7 ngày qua: <b>{stats['heartbeats']}</b> nhịp tim · <b>{stats['alerts']}</b> cảnh báo",
+                f"• Tin đỏ 7 ngày tới: <b>{len(upcoming)}</b> sự kiện",
+            ]
+            for ev in upcoming[:8]:
+                row = f"{ev['vn_time']} | {ev['ccy']} | {ev['event']}"
+                lines_plain.append(f"- {row}")
+                lines_html.append(f"  - <code>{html.escape(row)}</code>")
+            if len(upcoming) > 8:
+                extra = f"... (+{len(upcoming) - 8} sự kiện nữa trên /api/calendar)"
+                lines_plain.append(extra)
+                lines_html.append(f"  <i>{html.escape(extra)}</i>")
+            if self._send_deduped_notice(key, "\n".join(lines_plain), "\n".join(lines_html), now):
+                sent_keys.append(key)
+        else:
+            key = f"daily:{dt_vn.strftime('%Y-%m-%d')}"
+            with self._lock:
+                if key in self._sent_keys:
+                    return []
+            stats = self._window_stats(now - 86_400)
+            today_events = [
+                ev
+                for ev in self.upcoming_red_news(days=1, now_ts=now)
+                if datetime.fromtimestamp(ev["utc_ts"], VN_TZ).date() == dt_vn.date()
+            ]
+            lines_plain = [
+                f"BÁO CÁO NGÀY ({dt_vn.strftime('%d/%m/%Y')} 07:00 VN)",
+                f"Trạng thái: {node_summary}",
+                f"24h qua: {stats['heartbeats']} nhịp tim | {stats['alerts']} cảnh báo",
+                f"Tin đỏ hôm nay: {len(today_events)} sự kiện",
+            ]
+            lines_html = [
+                f"🌅 <b>BÁO CÁO NGÀY ({html.escape(dt_vn.strftime('%d/%m/%Y'))} 07:00 VN)</b>",
+                f"• Trạng thái: <code>{html.escape(node_summary)}</code>",
+                f"• 24h qua: <b>{stats['heartbeats']}</b> nhịp tim · <b>{stats['alerts']}</b> cảnh báo",
+                f"• Tin đỏ hôm nay: <b>{len(today_events)}</b> sự kiện",
+            ]
+            for ev in today_events[:5]:
+                row = f"{ev['vn_time']} | {ev['ccy']} | {ev['event']}"
+                lines_plain.append(f"- {row}")
+                lines_html.append(f"  - <code>{html.escape(row)}</code>")
+            if self._send_deduped_notice(key, "\n".join(lines_plain), "\n".join(lines_html), now):
+                sent_keys.append(key)
+        return sent_keys
 
     def _default_alert_sender(
         self,
@@ -599,7 +835,7 @@ class DeadmanMonitor:
             status = "CRITICAL"
             reasons.append(f"DAILY_DD={daily_dd:.2f}%")
         regime = str(hb.get("regime") or "NORMAL").upper()
-        if regime in ("AMBER_BRAKE", "RED_BRAKE", "MANUAL_HALT", "MANUAL_FLATTEN"):
+        if any(k in regime for k in ("AMBER_BRAKE", "RED_BRAKE", "MANUAL_HALT", "MANUAL_FLATTEN")):
             if status == "OK":
                 status = "WARNING"
             reasons.append(f"REGIME={regime}")
@@ -903,6 +1139,21 @@ def make_handler(monitor: DeadmanMonitor):
             if parsed.path == "/api/status":
                 self._send_json(HTTPStatus.OK, snap)
                 return
+            if parsed.path == "/api/calendar":
+                try:
+                    days = min(max(1, int((qs.get("days") or ["7"])[0])), 60)
+                except ValueError:
+                    days = 7
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "days": days,
+                        "events": monitor.upcoming_red_news(days=days),
+                        "order_send_count": ORDER_SEND_COUNT,
+                    },
+                )
+                return
             if parsed.path in ("/", "/index.html"):
                 body = render_mobile_html(snap).encode("utf-8")
                 self.send_response(int(HTTPStatus.OK))
@@ -979,6 +1230,9 @@ def main() -> int:
     req_view = os.environ.get("NAQEX_REQUIRE_VIEW_TOKEN", "true").strip().lower() not in ("0", "false", "no")
     exp_nodes_raw = os.environ.get("EXPECTED_NODES", "").strip()
     expected_nodes = [x.strip() for x in exp_nodes_raw.split(",") if x.strip()] if exp_nodes_raw else []
+    enable_news = os.environ.get("ENABLE_RED_NEWS_ALERTS", "true").strip().lower() not in ("0", "false", "no")
+    enable_digests = os.environ.get("ENABLE_SCHEDULED_DIGESTS", "true").strip().lower() not in ("0", "false", "no")
+    news_lead_min = int(os.environ.get("RED_NEWS_LEAD_MIN", str(DEFAULT_RED_NEWS_LEAD_MIN)))
     monitor = DeadmanMonitor(
         ingest_token=os.environ.get("NAQEX_INGEST_TOKEN", ""),
         view_token=os.environ.get("NAQEX_VIEW_TOKEN", ""),
@@ -987,6 +1241,10 @@ def main() -> int:
         alert_cooldown_sec=int(os.environ.get("ALERT_COOLDOWN_SEC", str(DEFAULT_ALERT_COOLDOWN_SEC))),
         expected_nodes=expected_nodes,
         pg_store=pg_store,
+        calendar_path=DEFAULT_CALENDAR_PATH,
+        enable_red_news_alerts=enable_news,
+        enable_scheduled_digests=enable_digests,
+        red_news_lead_min=news_lead_min,
     )
     stop_ev = threading.Event()
 
@@ -995,6 +1253,8 @@ def main() -> int:
         while not stop_ev.wait(interval):
             try:
                 monitor.check_stale_nodes()
+                monitor.check_red_news_reminders()
+                monitor.check_scheduled_digests()
             except Exception:
                 pass
 
