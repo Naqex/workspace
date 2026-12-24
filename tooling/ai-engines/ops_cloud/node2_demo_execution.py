@@ -298,6 +298,18 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
         or account.get("identity_source") != "signed_private_runtime_only"
     ):
         raise DemoExecutionContractError("Demo account contract must be USD 10K 1:100")
+    arm_min_frac = account.get("arm_capital_min_fraction")
+    if arm_min_frac is not None:
+        if (
+            isinstance(arm_min_frac, bool)
+            or not isinstance(arm_min_frac, (int, float))
+            or not math.isfinite(arm_min_frac)
+            or not (_RUN_LOSS_FLOOR_FRACTION <= float(arm_min_frac) <= 1.0)
+            or policy["authority"].get("allow_real_account") is not False
+        ):
+            raise DemoExecutionContractError(
+                "arm_capital_min_fraction must be within [0.95, 1.0] for Demo-only policies"
+            )
     account["expected_login_sha256"] = _sha256(
         account.get("expected_login_sha256"),
         "account.expected_login_sha256",
@@ -1487,8 +1499,24 @@ def validate_identity(
     equity = _finite(identity.equity_usd, "equity_usd")
     capital = float(account["capital_usd"])
     if require_exact_capital:
-        if abs(balance - capital) > 0.01 or abs(equity - capital) > 0.01:
-            raise DemoExecutionContractError("Demo 10K capital identity failed")
+        min_frac = float(account.get("arm_capital_min_fraction", 1.0))
+        if min_frac >= 1.0:
+            if abs(balance - capital) > 0.01 or abs(equity - capital) > 0.01:
+                raise DemoExecutionContractError("Demo 10K capital identity failed")
+        else:
+            if (
+                policy["authority"].get("allow_real_account") is not False
+                or identity.trade_mode != DEMO_TRADE_MODE
+            ):
+                raise DemoExecutionContractError("Relaxed arm capital is Demo-only")
+            if (
+                min(balance, equity) < capital * min_frac
+                or max(balance, equity) > capital * (2.0 - min_frac)
+                or abs(balance - equity) > 0.01
+            ):
+                raise DemoExecutionContractError(
+                    "Demo 10K capital identity outside allowed arm band"
+                )
     elif min(balance, equity) < capital * _RUN_LOSS_FLOOR_FRACTION:
         raise DemoExecutionContractError("Demo run loss floor breached")
     captured = _utc(identity.captured_utc, "captured_utc")

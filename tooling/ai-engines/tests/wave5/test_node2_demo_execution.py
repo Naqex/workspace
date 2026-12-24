@@ -467,7 +467,8 @@ def test_arm_accepts_direct_fresh_demo_snapshot_and_releases(
         {"actual_server": "FTMO-Real"},
         {"currency": "EUR"},
         {"leverage": 50},
-        {"balance_usd": 9999.0},
+        {"balance_usd": 9400.0},
+        {"balance_usd": 10600.0},
         {"equity_usd": float("nan")},
         {"terminal_connected": "connected"},
         {"terminal_trade_allowed": False},
@@ -790,6 +791,25 @@ def test_validate_identity_in_run_allows_drift_within_loss_floor(tmp_path):
     policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
     policy["executor"]["runtime_root"] = str(tmp_path / "runtime")
     policy["executor"]["mt5_files_root"] = str(tmp_path / "mt5-files")
+    # With policy Demo arm band (0.95), flat 9990.39 passes while <9500 and >10500 fail.
+    validate_identity(
+        identity(balance_usd=9990.39, equity_usd=9990.39),
+        expected_login=EXPECTED_LOGIN,
+        expected_server=EXPECTED_SERVER,
+        policy=policy,
+        arm=True,
+        require_exact_capital=True,
+    )
+    with pytest.raises(DemoExecutionContractError, match="arm band"):
+        validate_identity(
+            identity(balance_usd=9499.0, equity_usd=9499.0),
+            expected_login=EXPECTED_LOGIN,
+            expected_server=EXPECTED_SERVER,
+            policy=policy,
+            arm=True,
+            require_exact_capital=True,
+        )
+    # In-run drift allows floating equity within the 95% floor.
     validate_identity(
         identity(balance_usd=9980.0, equity_usd=9975.0),
         expected_login=EXPECTED_LOGIN,
@@ -807,12 +827,15 @@ def test_validate_identity_in_run_allows_drift_within_loss_floor(tmp_path):
             arm=True,
             require_exact_capital=False,
         )
+    # Without arm_capital_min_fraction, exact 10K stays enforced.
+    strict_policy = json.loads(json.dumps(policy))
+    strict_policy["account"].pop("arm_capital_min_fraction", None)
     with pytest.raises(DemoExecutionContractError, match="capital identity"):
         validate_identity(
             identity(balance_usd=9980.0, equity_usd=9980.0),
             expected_login=EXPECTED_LOGIN,
             expected_server=EXPECTED_SERVER,
-            policy=policy,
+            policy=strict_policy,
             arm=True,
             require_exact_capital=True,
         )
