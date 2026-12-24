@@ -1354,3 +1354,56 @@ def test_deal_commission_widens_window_for_server_timezone(monkeypatch):
     fee = node2_demo_runner._deal_commission(SpySdk(), SimpleNamespace(order=42))
     assert fee == pytest.approx(0.35)
     assert captured["span"] >= timedelta(days=2)
+
+
+def test_signed_pnl_returns_zero_for_identical_prices_without_calling_mt5():
+    class FailIfCalledSdk:
+        ORDER_TYPE_BUY = 0
+        ORDER_TYPE_SELL = 1
+
+        def order_calc_profit(self, *_args):
+            raise AssertionError("order_calc_profit must not be called for zero gap")
+
+    assert (
+        node2_demo_runner._signed_pnl(
+            FailIfCalledSdk(),
+            "BUY",
+            "USDJPY",
+            0.77,
+            161.856,
+            161.856,
+        )
+        == 0.0
+    )
+
+
+def test_execute_intent_does_not_abort_when_post_fill_tca_calc_fails(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    intent = parse_intent(valid_row(policy), policy=policy)
+
+    class NullCalcSdk(FakeSdk):
+        def order_calc_profit(self, *_args):
+            return None
+
+        def last_error(self):
+            return (-2, "simulated calc failure")
+
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner._deal_commission",
+        lambda *_a, **_k: (_ for _ in ()).throw(DemoRunnerError("deals unavailable")),
+    )
+    receipt = _execute_intent(
+        intent,
+        policy_path=policy_path,
+        sdk=NullCalcSdk(terminal_trade_allowed=True),
+        admission_validator=lambda *_a, **_k: 0.15,
+    )
+    assert receipt["success"] is True
+    assert receipt["nearest_cost_band"] == "UNKNOWN"
+    assert len(receipt["tca_calc_errors"]) == 2  # spread + commission; slippage short-circuits at 0.0
+    assert any(err.startswith("spread:") for err in receipt["tca_calc_errors"])
+    assert any(err.startswith("commission:") for err in receipt["tca_calc_errors"])
+    assert "simulated calc failure" in receipt["tca_calc_errors"][0]
