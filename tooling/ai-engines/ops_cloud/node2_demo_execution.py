@@ -69,8 +69,8 @@ T3_ENGINE_BASE_RISK_PCT = {
     "E3_GBPUSD_VH": 0.75,
     "E4_US100_SESS40": 0.50,
     "E5_US100_RS1130": 0.50,
-    "E6_EURJPY_VOLCOMP": 0.75,
-    "E7_USDJPY_NY10ET": 0.16,
+    "E6_EURJPY_VOLCOMP": 0.50,
+    "E7_USDJPY_NY10ET": 0.50,
 }
 T3_ENGINE_MIN_LOSS_VALUE_PER_PRICE_USD = {
     "E1_USDJPY_TOKYO": 100.0,
@@ -1843,13 +1843,18 @@ def _collect_mt5_admission_snapshot(
             sl = item.get("sl")
             if not isinstance(sl, (int, float)) or isinstance(sl, bool) or sl <= 0:
                 raise DemoExecutionContractError("Open position without authoritative SL")
-            position_loss = sdk.order_calc_profit(
-                item.get("type"),
-                item.get("symbol"),
-                item.get("volume"),
-                item.get("price_open"),
-                sl,
-            )
+            price_open = _finite(item.get("price_open"), "position_price_open")
+            if abs(price_open - float(sl)) <= 1e-12:
+                # Breakeven SL has zero open risk; MT5 order_calc_profit may return None for zero gap.
+                position_loss = 0.0
+            else:
+                position_loss = sdk.order_calc_profit(
+                    item.get("type"),
+                    item.get("symbol"),
+                    item.get("volume"),
+                    price_open,
+                    sl,
+                )
             if position_loss is None:
                 raise DemoAdmissionRejected("MT5 open-position risk calculation failed")
             risk_usd = abs(_finite(position_loss, "position_loss_usd"))
