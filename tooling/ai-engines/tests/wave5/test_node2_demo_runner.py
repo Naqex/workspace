@@ -1475,3 +1475,47 @@ def test_flatten_all_uses_symbol_filling_mode_and_deviation(tmp_path):
     assert out["requests_sent"] == 1
     assert sdk.sent[0]["type_filling"] == sdk.ORDER_FILLING_FOK
     assert sdk.sent[0]["deviation"] == 450
+
+
+def test_execute_intent_recovers_fill_price_and_computes_positive_spread_and_slippage(
+    tmp_path,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    intent = parse_intent(valid_row(policy), policy=policy)
+
+    class MarketExecSdk(FakeSdk):
+        def symbol_info_tick(self, _symbol):
+            return NamedTuple(bid=149.990, ask=150.000, time_msc=1)
+
+        def order_send(self, request):
+            self.sent.append(request)
+            return NamedTuple(
+                retcode=self.TRADE_RETCODE_DONE,
+                comment="Request executed",
+                order=77,
+                deal=0,
+                price=0.0,
+            )
+
+        def history_deals_get(self, _start, _end):
+            return (NamedTuple(order=77, price=150.004, volume=0.15, commission=-0.38),)
+
+        def order_calc_profit(self, order_type, _sym, vol, first, last):
+            assert first > 0.0 and last > 0.0
+            sign = 1.0 if order_type == self.ORDER_TYPE_BUY else -1.0
+            return sign * (last - first) * vol * 1000.0
+
+    receipt = _execute_intent(
+        intent,
+        policy_path=policy_path,
+        sdk=MarketExecSdk(terminal_trade_allowed=True),
+        admission_validator=lambda *_a, **_k: 0.15,
+    )
+    assert receipt["success"] is True
+    assert receipt["fill_price"] == pytest.approx(150.004)
+    assert receipt["spread_cost_usd"] == pytest.approx(0.75)  # mid 149.995 -> ask 150.000
+    assert receipt["slippage_cost_usd"] == pytest.approx(0.60)  # ask 150.000 -> fill 150.004
+    assert receipt["commission_usd"] == pytest.approx(0.38)
+    assert receipt["observed_friction_usd"] == pytest.approx(1.73)
+    assert receipt["tca_calc_errors"] == []
+    assert receipt["nearest_cost_band"] == "1.5x"
