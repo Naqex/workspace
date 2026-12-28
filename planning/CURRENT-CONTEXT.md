@@ -1,7 +1,7 @@
 # Current context — Naqex Workspace
 
 **Delta 28/12/2026 — Node2 Demo chạy live, Solo Fast Mode & hàng đợi tự nhớ:**
-- **Node1 đã hủy vĩnh viễn** — không SSH/không tham chiếu lại `node1`; giám sát cloud đã chuyển sạch sang `EXPECTED_NODES=NAQEX_NODE2` trên Heroku `naqex-deadman-eu` (`v14`, kèm lịch tin đỏ 2026–2027 nhắc trước `60p` và báo cáo Tuần/Ngày `07:00 VN`).
+- **Node1 đã hủy vĩnh viễn** — không SSH/không tham chiếu lại `node1`; giám sát cloud đã chuyển sạch sang `EXPECTED_NODES=NAQEX_NODE2` trên Heroku `<HEROKU_DEADMAN_APP>` (`v14`, kèm lịch tin đỏ 2026–2027 nhắc trước `60p` và báo cáo Tuần/Ngày `07:00 VN`).
 - **Node2 Demo (`FTMO-Demo` 10K `1:100`, `0 VND`, `Holdout 2025+` khóa kín):** đã chạy `ARMED_PAIRED_RUN` sáng `28/12` với PR #130–#131 (`deadline_utc = 2026-12-28T23:28:55Z` / `29/12 06:28:55 VN`). Tới `19:57 VN 28/12` đã khớp `3/3` lệnh thật (`E1` `0.25 USDJPY`, `E2` `0.45 USDJPY`, `E6` bị bóp `0.41 → 0.08 EURJPY` giữ trần JPY `2,473% <= 2,50%`), `0` crash, `0` kill-flat, sống sót 3 cú chớp mạng (`recovered: true`, Heroku tự báo `RECOVERED`), equity nổi `10.047,65 USD`.
 - **Quy tắc Git mới:** áp dụng **Solo Fast Mode** ghi trong [tooling/github-workflow/README.md](../tooling/github-workflow/README.md) — việc nhỏ/docs/ops trên `codex/total-offensive-4` push thẳng sau focused local test + secret/diff check; chỉ mở PR + full CI cho `main`, đổi hợp đồng rủi ro/Demo có ký, hoặc sửa rộng.
 - **Hàng đợi việc kế tiếp (agent chủ động nhớ & nhắc/làm đúng mốc, không cần owner lặp lại):**

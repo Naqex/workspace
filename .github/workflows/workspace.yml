@@ -124,6 +124,7 @@ jobs:
         run: |
           python tooling/check_workspace.py
           python tooling/github-workflow/check.py
+          python -m unittest tooling/ai-engines/tests/test_layer1_opsec_guard.py
       - name: Verify workspace contracts, skills, architecture, integrations & education
         if: steps.scope.outputs.full == 'true'
         env:
@@ -187,10 +188,38 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Check whether UI/Trader files changed
+        id: ui_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ]; then
+            echo "run_ui=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD || true)"
+          RUN_UI=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              projects/trader*|UI/*|UI-Systems/*|tooling/ui-qa/*|.github/workflows/workspace.yml)
+                RUN_UI=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "run_ui=$RUN_UI" >> "$GITHUB_OUTPUT"
+          echo "UI scope decision: run_ui=$RUN_UI"
       - name: Fetch pinned Trader consumer
+        if: steps.ui_scope.outputs.run_ui == 'true'
         run: git submodule update --init -- projects/trader
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.ui_scope.outputs.run_ui == 'true'
         with:
           node-version: "22"
-      - run: node tooling/ui-qa/ui-registry-check.mjs --json
-      - run: node --test tooling/ui-qa/tests/registered-products.test.mjs
+      - if: steps.ui_scope.outputs.run_ui == 'true'
+        run: node tooling/ui-qa/ui-registry-check.mjs --json
+      - if: steps.ui_scope.outputs.run_ui == 'true'
+        run: node --test tooling/ui-qa/tests/registered-products.test.mjs
