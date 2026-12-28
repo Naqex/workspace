@@ -31,7 +31,7 @@
   },
   "executor": {
     "count": 1,
-    "max_run_seconds": 86400,
+    "max_run_seconds": 604800,
     "lock_filename": "node2-t3-demo-executor.lock",
     "lock_schema": "node2-demo-executor-lock-v2",
     "mutex_name": "Global\\Naqex-Node2-T3-Demo-10K-v1",
@@ -56,7 +56,7 @@
     "signature_algorithm": "ssh-ed25519",
     "signature_namespace": "naqex-node2-demo-authorization-v1",
     "signer_identity": "naqex-node2-demo-owner",
-    "max_age_seconds": 86400,
+    "max_age_seconds": 604800,
     "public_key_openssh": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMTvoHAmQ/2X0e/kp4tVLdhp3RbrLGCckOJHku8R+MBx naqex-node2-demo-owner"
   },
   "kill_flat": {

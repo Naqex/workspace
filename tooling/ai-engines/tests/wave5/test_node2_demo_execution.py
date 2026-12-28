@@ -1028,3 +1028,25 @@ def test_collect_admission_snapshot_handles_breakeven_open_position(monkeypatch)
     )
     assert snapshot.total_open_risk_pct == 0.0
     assert snapshot.current_symbol_risk_pct == 0.0
+
+
+def test_policy_accepts_7_day_window_and_rejects_above_7_days(tmp_path):
+    from ops_cloud.node2_demo_execution import load_policy
+
+    policy = json.loads(
+        (
+            Path(__file__).resolve().parents[2]
+            / "configs"
+            / "demo_execution"
+            / "node2_t3_demo_10k_v1.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert policy["executor"]["max_run_seconds"] == 604800
+    assert policy["approval"]["max_age_seconds"] == 604800
+    p = tmp_path / "policy.json"
+    p.write_text(json.dumps(policy), encoding="utf-8")
+    load_policy(p)
+    policy["executor"]["max_run_seconds"] = 604801
+    p.write_text(json.dumps(policy), encoding="utf-8")
+    with pytest.raises(DemoExecutionContractError):
+        load_policy(p)
