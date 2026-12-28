@@ -21,9 +21,40 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Classify changed paths (skip heavy quant/submodule install for docs/ops-only PRs)
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "Running full suite (event=$EVENT_NAME)"
+            exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD || true)"
+          echo "Changed files:"
+          echo "$CHANGED"
+          FULL=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              *.md|planning/*|tooling/github-workflow/*|tooling/ai-engines/ops_cloud/heroku_deadman/*|tooling/ai-engines/exports/deployment_kit/ops_watchdog/*)
+                ;;
+              *)
+                FULL=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+          echo "Scope decision: full=$FULL"
       - name: Fetch all pinned Naqex products and integrations
+        if: steps.scope.outputs.full == 'true'
         run: git submodule update --init -- projects/trader projects/vi-dubber projects/quant-trading projects/integrations/TradingAgents projects/integrations/paperclip projects/integrations/rd-agent projects/integrations/hermes-agent
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        if: steps.scope.outputs.full == 'true'
         with:
           version: "0.8.22"
           enable-cache: true
@@ -37,9 +68,11 @@ jobs:
         with:
           python-version: "3.12"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.scope.outputs.full == 'true'
         with:
           node-version: "22"
       - name: Install locked workspace and quant test dependencies via uv
+        if: steps.scope.outputs.full == 'true'
         run: |
           python - <<'PY'
           import subprocess, tomllib
@@ -84,7 +117,15 @@ jobs:
               check=True,
           )
           PY
+      - name: Verify lightweight workspace contracts (docs/ops-only PRs)
+        if: steps.scope.outputs.full != 'true'
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tooling/check_workspace.py
+          python tooling/github-workflow/check.py
       - name: Verify workspace contracts, skills, architecture, integrations & education
+        if: steps.scope.outputs.full == 'true'
         env:
           PYTHONUTF8: "1"
         run: |
@@ -95,6 +136,7 @@ jobs:
           node tooling/integrations/doctor.mjs
           python education/check_setup.py
       - name: Run unified offline pytest suite across all 5 testpaths
+        if: steps.scope.outputs.full == 'true'
         env:
           PYTHONUTF8: "1"
           TEMP: ${{ runner.temp }}/quant-audit
@@ -104,12 +146,13 @@ jobs:
           python -X utf8 -m pytest -n auto --dist worksteal -m "not local_cache" \
             --junitxml="${{ runner.temp }}/pytest-workspace.xml" -q
       - name: Preserve workspace pytest timings and JUnit report
-        if: always()
+        if: always() && steps.scope.outputs.full == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: workspace-pytest-report
           path: ${{ runner.temp }}/pytest-workspace.xml
       - name: Check anti-bloat budgets on changed raw artifacts
+        if: steps.scope.outputs.full == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
