@@ -348,7 +348,7 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
         type(executor.get("count")) is not int
         or executor["count"] != 1
         or type(max_run_seconds) is not int
-        or not 0 < max_run_seconds <= 86400
+        or not 0 < max_run_seconds <= 604800
         or executor.get("lock_schema") != "node2-demo-executor-lock-v2"
         or not isinstance(executor.get("mutex_name"), str)
         or not executor["mutex_name"].startswith("Global\\Naqex-Node2-T3-Demo-")
@@ -383,7 +383,7 @@ def _load_policy_bytes(path: Path) -> tuple[dict[str, Any], bytes]:
         or approval.get("signature_namespace") != "naqex-node2-demo-authorization-v1"
         or approval.get("signer_identity") != "naqex-node2-demo-owner"
         or type(approval.get("max_age_seconds")) is not int
-        or not 0 < approval["max_age_seconds"] <= 86400
+        or not 0 < approval["max_age_seconds"] <= 604800
         or not isinstance(public_key, str)
         or len(public_key.encode("utf-8")) > _MAX_KEY_BYTES
     ):
