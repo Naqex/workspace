@@ -1550,6 +1550,7 @@ def test_execute_intent_retries_delayed_deal_history_for_fill_price(
                 return ()
             return (
                 NamedTuple(
+                    ticket=585111222,
                     order=611606419,
                     price=162.735,
                     volume=0.63,
@@ -1569,6 +1570,57 @@ def test_execute_intent_retries_delayed_deal_history_for_fill_price(
     )
     assert calls["history"] >= 3
     assert receipt["fill_price"] == pytest.approx(162.735)
+    assert receipt["deal"] == 585111222
     assert receipt["commission_usd"] == pytest.approx(1.58)
+    assert receipt["slippage_cost_usd"] > 0.0
+    assert receipt["tca_calc_errors"] == []
+
+
+def test_execute_intent_falls_back_to_open_position_after_3s_history_lag(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    intent = parse_intent(valid_row(policy), policy=policy)
+    calls = {"history": 0, "sleeps": 0}
+    monkeypatch.setattr(
+        "ops_cloud.node2_demo_runner.time.sleep",
+        lambda _s: calls.__setitem__("sleeps", calls["sleeps"] + 1),
+    )
+
+    class PositionFallbackSdk(FakeSdk):
+        def symbol_info_tick(self, _symbol):
+            return NamedTuple(bid=162.729, ask=162.732, time_msc=1)
+
+        def order_send(self, request):
+            self.sent.append(request)
+            return NamedTuple(
+                retcode=self.TRADE_RETCODE_DONE,
+                comment="Request executed",
+                order=611606419,
+                deal=0,
+                price=0.0,
+            )
+
+        def history_deals_get(self, _start, _end):
+            calls["history"] += 1
+            return ()
+
+        def positions_get(self):
+            return (NamedTuple(ticket=611606419, identifier=611606419, price_open=162.735),)
+
+        def order_calc_profit(self, order_type, _sym, vol, first, last):
+            sign = 1.0 if order_type == self.ORDER_TYPE_BUY else -1.0
+            return sign * (last - first) * vol * 1000.0
+
+    receipt = _execute_intent(
+        intent,
+        policy_path=policy_path,
+        sdk=PositionFallbackSdk(terminal_trade_allowed=True),
+        admission_validator=lambda *_a, **_k: 0.63,
+    )
+    assert calls["history"] >= 21
+    assert calls["sleeps"] == 20
+    assert receipt["fill_price"] == pytest.approx(162.735)
     assert receipt["slippage_cost_usd"] > 0.0
     assert receipt["tca_calc_errors"] == []
