@@ -1519,3 +1519,56 @@ def test_execute_intent_recovers_fill_price_and_computes_positive_spread_and_sli
     assert receipt["observed_friction_usd"] == pytest.approx(1.73)
     assert receipt["tca_calc_errors"] == []
     assert receipt["nearest_cost_band"] == "1.5x"
+
+
+def test_execute_intent_retries_delayed_deal_history_for_fill_price(
+    tmp_path,
+    monkeypatch,
+):
+    policy_path, policy = policy_copy(tmp_path)
+    intent = parse_intent(valid_row(policy), policy=policy)
+    calls = {"history": 0}
+    monkeypatch.setattr("ops_cloud.node2_demo_runner.time.sleep", lambda _s: None)
+
+    class DelayedDealSdk(FakeSdk):
+        def symbol_info_tick(self, _symbol):
+            return NamedTuple(bid=162.729, ask=162.732, time_msc=1)
+
+        def order_send(self, request):
+            self.sent.append(request)
+            return NamedTuple(
+                retcode=self.TRADE_RETCODE_DONE,
+                comment="Request executed",
+                order=611606419,
+                deal=0,
+                price=0.0,
+            )
+
+        def history_deals_get(self, _start, _end):
+            calls["history"] += 1
+            if calls["history"] < 3:
+                return ()
+            return (
+                NamedTuple(
+                    order=611606419,
+                    price=162.735,
+                    volume=0.63,
+                    commission=-1.58,
+                ),
+            )
+
+        def order_calc_profit(self, order_type, _sym, vol, first, last):
+            sign = 1.0 if order_type == self.ORDER_TYPE_BUY else -1.0
+            return sign * (last - first) * vol * 1000.0
+
+    receipt = _execute_intent(
+        intent,
+        policy_path=policy_path,
+        sdk=DelayedDealSdk(terminal_trade_allowed=True),
+        admission_validator=lambda *_a, **_k: 0.63,
+    )
+    assert calls["history"] >= 3
+    assert receipt["fill_price"] == pytest.approx(162.735)
+    assert receipt["commission_usd"] == pytest.approx(1.58)
+    assert receipt["slippage_cost_usd"] > 0.0
+    assert receipt["tca_calc_errors"] == []

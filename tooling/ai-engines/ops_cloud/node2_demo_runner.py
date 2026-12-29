@@ -1042,40 +1042,55 @@ def _signed_pnl(sdk: Any, side: str, symbol: str, lots: float, first: float, las
     return _finite(value, "tca_profit")
 
 
-def _deal_fill_price(sdk: Any, result: Any) -> float | None:
-    """Resolve executed fill price from deal history when order_send returns price=0.0."""
+_DEAL_HISTORY_RETRY_ATTEMPTS = 6
+_DEAL_HISTORY_RETRY_SECONDS = 0.15
+
+
+def _order_deals(sdk: Any, result: Any) -> list[dict[str, Any]] | None:
+    """Return deal dicts matching result.order over a ±1 day window for broker UTC offset."""
     now = datetime.now(UTC)
     deals = sdk.history_deals_get(now - timedelta(days=1), now + timedelta(days=1))
     if deals is None:
         return None
     order = int(getattr(result, "order", 0))
-    weighted = 0.0
-    total_vol = 0.0
-    for deal in deals:
-        values = deal._asdict()
-        if int(values.get("order", -1)) != order:
-            continue
-        price = float(values.get("price", 0.0) or 0.0)
-        vol = float(values.get("volume", 0.0) or 0.0)
-        if price > 0.0 and vol > 0.0:
-            weighted += price * vol
-            total_vol += vol
-    if total_vol > 0.0:
-        return weighted / total_vol
+    return [d for d in (deal._asdict() for deal in deals) if int(d.get("order", -1)) == order]
+
+
+def _deal_fill_price(
+    sdk: Any,
+    result: Any,
+    *,
+    attempts: int = _DEAL_HISTORY_RETRY_ATTEMPTS,
+    retry_seconds: float = _DEAL_HISTORY_RETRY_SECONDS,
+) -> float | None:
+    """Resolve executed fill price from deal history with bounded wait for async market-exec commit."""
+    max_attempts = max(1, attempts)
+    for attempt in range(max_attempts):
+        matches = _order_deals(sdk, result)
+        if matches is None:
+            return None
+        weighted = 0.0
+        total_vol = 0.0
+        for values in matches:
+            price = float(values.get("price", 0.0) or 0.0)
+            vol = float(values.get("volume", 0.0) or 0.0)
+            if price > 0.0 and vol > 0.0:
+                weighted += price * vol
+                total_vol += vol
+        if total_vol > 0.0:
+            return weighted / total_vol
+        if attempt + 1 < max_attempts:
+            time.sleep(retry_seconds)
     return None
 
 
 def _deal_commission(sdk: Any, result: Any) -> float:
-    # Widen window to cover broker server-time offset (+2h/+3h) vs UTC.
-    now = datetime.now(UTC)
-    deals = sdk.history_deals_get(now - timedelta(days=1), now + timedelta(days=1))
-    if deals is None:
+    matches = _order_deals(sdk, result)
+    if matches is None:
         raise DemoRunnerError("MT5 deal history read returned None")
-    order = int(getattr(result, "order", 0))
-    matches = [deal for deal in deals if int(deal._asdict().get("order", -1)) == order]
     if not matches:
         return 0.0
-    return sum(abs(float(deal._asdict().get("commission", 0.0))) for deal in matches)
+    return sum(abs(float(values.get("commission", 0.0))) for values in matches)
 
 
 def _request_price(tick: Any, side: str) -> float:
@@ -1211,15 +1226,6 @@ def _execute_intent(
         commission = 0.0
         tca_calc_errors: list[str] = []
         if success:
-            if fill_price <= 0.0:
-                try:
-                    resolved_fill = _deal_fill_price(sdk, result)
-                    if resolved_fill is not None and resolved_fill > 0.0:
-                        fill_price = _finite(resolved_fill, "deal_fill_price")
-                except Exception as exc:
-                    tca_calc_errors.append(
-                        f"fill_price:{type(exc).__name__}:{str(exc)[:256]}"
-                    )
             mid = (
                 _finite(tick._asdict()["ask"], "tick.ask")
                 + _finite(tick._asdict()["bid"], "tick.bid")
@@ -1239,6 +1245,16 @@ def _execute_intent(
                 )
             except Exception as exc:
                 tca_calc_errors.append(f"spread:{type(exc).__name__}:{str(exc)[:256]}")
+            # Query deal history after spread IPC so MT5 finishes committing async market-exec deals.
+            if fill_price <= 0.0:
+                try:
+                    resolved_fill = _deal_fill_price(sdk, result)
+                    if resolved_fill is not None and resolved_fill > 0.0:
+                        fill_price = _finite(resolved_fill, "deal_fill_price")
+                except Exception as exc:
+                    tca_calc_errors.append(
+                        f"fill_price:{type(exc).__name__}:{str(exc)[:256]}"
+                    )
             try:
                 if fill_price <= 0.0:
                     tca_calc_errors.append("slippage:missing_fill_price")
