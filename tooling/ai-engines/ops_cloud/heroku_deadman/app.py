@@ -33,6 +33,7 @@ import threading
 import time
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
+import urllib.error
 import urllib.request
 
 try:
@@ -44,11 +45,16 @@ ORDER_SEND_COUNT: int = 0
 DEFAULT_STALE_AFTER_SEC: int = 180
 DEFAULT_CHECK_INTERVAL_SEC: int = 15
 DEFAULT_ALERT_COOLDOWN_SEC: int = 900
+DEFAULT_STALE_REMIND_COOLDOWN_SEC: int = 3600
+DEFAULT_BROKER_DISCONNECT_GRACE_SEC: int = 180
 MAX_HISTORY_PER_NODE: int = 200
 MAX_PG_HEARTBEAT_ROWS: int = 10_000
 VN_TZ = timezone(timedelta(hours=7))
 DEFAULT_CALENDAR_PATH: Path = Path(__file__).resolve().parent / "red_news_calendar.json"
 DEFAULT_RED_NEWS_LEAD_MIN: int = 60
+TRANSIENT_DISCONNECT_REASONS: frozenset[str] = frozenset(
+    {"BROKER_DISCONNECTED", "POSITIONS_STATE_UNKNOWN", "KILL_SWITCH_ACTIVE"}
+)
 
 
 def format_duration_vi(seconds: float) -> str:
@@ -219,6 +225,8 @@ class NodeState:
     active_reasons: list[str] = field(default_factory=list)
     last_alert_key: str = ""
     last_alert_ts: float = 0.0
+    alert_emitted_for_incident: bool = False
+    disconnect_since_ts: float = 0.0
     history: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=MAX_HISTORY_PER_NODE))
 
 
@@ -279,6 +287,13 @@ class PostgresStore:
                     sent_ts DOUBLE PRECISION NOT NULL
                 );
             """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS naqex_kv_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_ts DOUBLE PRECISION NOT NULL
+                );
+            """)
 
     def load_state(self) -> tuple[dict[str, NodeState], list[dict[str, Any]]]:
         nodes: dict[str, NodeState] = {}
@@ -307,6 +322,7 @@ class PostgresStore:
                     active_reasons=list(reasons),
                     last_alert_key=str(a_key or ""),
                     last_alert_ts=float(a_ts or 0.0),
+                    alert_emitted_for_incident=(bool(a_key) and str(a_key) != "RECOVERED"),
                 )
             cur.execute(
                 "SELECT utc, account_label, event_key, text, dispatch_json "
@@ -442,6 +458,25 @@ class PostgresStore:
                 "alerts": int(al_row[0]) if al_row else 0,
             }
 
+    def load_kv_state(self) -> dict[str, str]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT key, value FROM naqex_kv_state")
+            return {str(k): str(v) for k, v in cur.fetchall()}
+
+    def set_kv_state(self, key: str, value: str, ts: float) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO naqex_kv_state (key, value, updated_ts) VALUES (%s, %s, %s)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_ts = EXCLUDED.updated_ts
+                """,
+                (key, value, ts),
+            )
+
+    def delete_kv_state(self, key: str) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM naqex_kv_state WHERE key = %s", (key,))
+
 
 _TG_BOT_TOKEN_RE = re.compile(r"(?:bot)?\b\d{6,}:[A-Za-z0-9_-]{10,}\b")
 _SENSITIVE_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
@@ -461,6 +496,46 @@ def _scrub_secret_text(raw: str, *, secrets: tuple[str, ...] = ()) -> str:
     return out
 
 
+def _extract_telegram_message_id(raw_body: bytes) -> int | None:
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+        msg_id = parsed.get("result", {}).get("message_id")
+        if isinstance(msg_id, int) and msg_id > 0:
+            return msg_id
+    except Exception:
+        pass
+    return None
+
+
+def delete_telegram_message(
+    message_id: int,
+    *,
+    telegram_bot_token: str = "",
+    telegram_chat_id: str = "",
+    timeout_sec: float = 10.0,
+) -> bool:
+    """Delete an obsolete Telegram message (e.g. previous daily digest)."""
+    if not (telegram_bot_token and telegram_chat_id and int(message_id) > 0):
+        return False
+    url = f"https://api.telegram.org/bot{telegram_bot_token}/deleteMessage"
+    payload = json.dumps({"chat_id": telegram_chat_id, "message_id": int(message_id)}).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            return 200 <= resp.status < 300
+    except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            try:
+                err_txt = exc.read().decode("utf-8", errors="replace").lower()
+                if "not found" in err_txt or "can't be deleted" in err_txt:
+                    return True
+            except Exception:
+                pass
+        return False
+    except Exception:
+        return False
+
+
 def dispatch_alert_message(
     text: str,
     *,
@@ -469,13 +544,16 @@ def dispatch_alert_message(
     telegram_chat_id: str = "",
     webhook_url: str = "",
     timeout_sec: float = 10.0,
+    disable_notification: bool = False,
+    edit_message_id: int | None = None,
 ) -> dict[str, Any]:
-    """Send alert via Telegram Bot API (HTML format) and/or Discord/Slack webhook (pure stdlib)."""
+    """Send or edit alert via Telegram Bot API (HTML format) and/or Discord/Slack webhook (pure stdlib)."""
     sent: list[str] = []
     errors: list[str] = []
+    tg_message_id: int | None = None
+    tg_edited = False
 
     if telegram_bot_token and telegram_chat_id:
-        url = f"https://api.telegram.org/bot{telegram_bot_token}/sendMessage"
         tg_body: dict[str, Any] = {
             "chat_id": telegram_chat_id,
             "text": html_text or text,
@@ -483,24 +561,76 @@ def dispatch_alert_message(
         }
         if html_text:
             tg_body["parse_mode"] = "HTML"
-        payload = json.dumps(tg_body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                if 200 <= resp.status < 300:
+
+        use_edit = bool(edit_message_id and int(edit_message_id) > 0)
+        if use_edit:
+            edit_url = f"https://api.telegram.org/bot{telegram_bot_token}/editMessageText"
+            edit_body = dict(tg_body, message_id=int(edit_message_id))
+            edit_req = urllib.request.Request(
+                edit_url,
+                data=json.dumps(edit_body, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(edit_req, timeout=timeout_sec) as resp:
+                    body = resp.read()
+                    if 200 <= resp.status < 300:
+                        sent.append("telegram")
+                        tg_edited = True
+                        tg_message_id = _extract_telegram_message_id(body) or int(edit_message_id)
+                        use_edit = False
+                    else:
+                        use_edit = True  # fallback to sendMessage below?
+            except urllib.error.HTTPError as exc:
+                err_raw = ""
+                try:
+                    err_raw = exc.read().decode("utf-8", errors="replace").lower()
+                except Exception:
+                    pass
+                if exc.code == 400 and "message is not modified" in err_raw:
                     sent.append("telegram")
+                    tg_edited = True
+                    tg_message_id = int(edit_message_id)
+                    use_edit = False
+                elif exc.code == 400 and ("not found" in err_raw or "can't be edited" in err_raw):
+                    use_edit = True  # fall back to fresh sendMessage
                 else:
-                    errors.append(f"telegram:http_{resp.status}")
-        except Exception as exc:
-            safe_exc = _scrub_secret_text(str(exc), secrets=(telegram_bot_token, webhook_url, url))
-            errors.append(f"telegram:{safe_exc}")
+                    safe_exc = _scrub_secret_text(f"http_{exc.code}", secrets=(telegram_bot_token, webhook_url, edit_url))
+                    errors.append(f"telegram:{safe_exc}")
+                    use_edit = False
+            except Exception as exc:
+                safe_exc = _scrub_secret_text(str(exc), secrets=(telegram_bot_token, webhook_url, edit_url))
+                errors.append(f"telegram:{safe_exc}")
+                use_edit = False
+            if not tg_edited and not errors and use_edit:
+                # Explicitly fell back because original message was deleted/uneditable
+                pass
+
+        if not tg_edited and not errors:
+            url = f"https://api.telegram.org/bot{telegram_bot_token}/sendMessage"
+            if disable_notification:
+                tg_body["disable_notification"] = True
+            payload = json.dumps(tg_body, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    body = resp.read()
+                    if 200 <= resp.status < 300:
+                        sent.append("telegram")
+                        tg_message_id = _extract_telegram_message_id(body)
+                    else:
+                        errors.append(f"telegram:http_{resp.status}")
+            except Exception as exc:
+                safe_exc = _scrub_secret_text(str(exc), secrets=(telegram_bot_token, webhook_url, url))
+                errors.append(f"telegram:{safe_exc}")
 
     if webhook_url:
         payload = json.dumps({"text": text, "content": text}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             webhook_url,
             data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "Naqex-Deadman/1.2"},
+            headers={"Content-Type": "application/json", "User-Agent": "Naqex-Deadman/1.3"},
             method="POST",
         )
         try:
@@ -513,7 +643,16 @@ def dispatch_alert_message(
             safe_exc = _scrub_secret_text(str(exc), secrets=(telegram_bot_token, webhook_url))
             errors.append(f"webhook:{safe_exc}")
 
-    return {"sent": sent, "errors": errors, "configured": bool((telegram_bot_token and telegram_chat_id) or webhook_url)}
+    out: dict[str, Any] = {
+        "sent": sent,
+        "errors": errors,
+        "configured": bool((telegram_bot_token and telegram_chat_id) or webhook_url),
+    }
+    if tg_message_id is not None:
+        out["telegram_message_id"] = tg_message_id
+    if tg_edited:
+        out["telegram_edited"] = True
+    return out
 
 
 class DeadmanMonitor:
@@ -527,8 +666,11 @@ class DeadmanMonitor:
         require_view_token: bool = True,
         stale_after_sec: int = DEFAULT_STALE_AFTER_SEC,
         alert_cooldown_sec: int = DEFAULT_ALERT_COOLDOWN_SEC,
+        stale_remind_cooldown_sec: int = DEFAULT_STALE_REMIND_COOLDOWN_SEC,
+        broker_disconnect_grace_sec: int = DEFAULT_BROKER_DISCONNECT_GRACE_SEC,
         expected_nodes: list[str] | tuple[str, ...] | None = None,
         alert_sender: Callable[[str], dict[str, Any]] | None = None,
+        message_deleter: Callable[[int], bool] | None = None,
         clock_fn: Callable[[], float] = time.time,
         pg_store: PostgresStore | None = None,
         calendar_path: Path | None = None,
@@ -541,16 +683,20 @@ class DeadmanMonitor:
         self.require_view_token = bool(require_view_token)
         self.stale_after_sec = max(30, int(stale_after_sec))
         self.alert_cooldown_sec = max(30, int(alert_cooldown_sec))
+        self.stale_remind_cooldown_sec = max(self.alert_cooldown_sec, int(stale_remind_cooldown_sec))
+        self.broker_disconnect_grace_sec = max(0, int(broker_disconnect_grace_sec))
         self._clock = clock_fn
         self._started_ts = float(clock_fn())
         self.expected_nodes: list[str] = [
             str(x).strip() for x in (expected_nodes or []) if str(x).strip()
         ]
         self._alert_sender = alert_sender or self._default_alert_sender
+        self._message_deleter = message_deleter or self._default_message_deleter
         self._store = pg_store
         self._lock = threading.Lock()
         self._nodes: dict[str, NodeState] = {}
         self._channel_cooldown: dict[tuple[str, str, str], float] = {}
+        self._kv_state: dict[str, str] = {}
         self.alerts_emitted: deque[dict[str, Any]] = deque(maxlen=100)
         self.enable_red_news_alerts = bool(enable_red_news_alerts)
         self.enable_scheduled_digests = bool(enable_scheduled_digests)
@@ -565,8 +711,46 @@ class DeadmanMonitor:
                 for a in loaded_alerts:
                     self.alerts_emitted.append(a)
                 self._sent_keys.update(self._store.load_sent_keys())
+                self._kv_state.update(self._store.load_kv_state())
             except Exception as exc:
                 print(f"[WARN] Postgres load_state failed, continuing in-memory: {exc}", flush=True)
+
+    def _get_kv(self, key: str) -> str:
+        with self._lock:
+            return self._kv_state.get(key, "")
+
+    def _set_kv(self, key: str, value: str, ts: float) -> None:
+        with self._lock:
+            self._kv_state[key] = str(value)
+        if self._store is not None:
+            try:
+                self._store.set_kv_state(key, str(value), ts)
+            except Exception:
+                pass
+
+    def _del_kv(self, key: str) -> None:
+        with self._lock:
+            self._kv_state.pop(key, None)
+        if self._store is not None:
+            try:
+                self._store.delete_kv_state(key)
+            except Exception:
+                pass
+
+    def _default_message_deleter(self, message_id: int) -> bool:
+        return delete_telegram_message(
+            message_id,
+            telegram_bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
+            telegram_chat_id=os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
+        )
+
+    def _get_int_kv(self, key: str) -> int | None:
+        raw = self._get_kv(key)
+        try:
+            v = int(raw)
+            return v if v > 0 else None
+        except Exception:
+            return None
 
     @staticmethod
     def _load_calendar(calendar_path: Path | None) -> list[dict[str, Any]]:
@@ -610,18 +794,41 @@ class DeadmanMonitor:
                 )
         return out
 
-    def _send_deduped_notice(self, key: str, plain: str, html_text: str, now: float) -> bool:
+    def _send_deduped_notice(
+        self,
+        key: str,
+        plain: str,
+        html_text: str,
+        now: float,
+        *,
+        disable_notification: bool = False,
+        replace_kv_key: str = "",
+    ) -> bool:
         with self._lock:
             if key in self._sent_keys:
                 return False
         if self._alert_sender == self._default_alert_sender:
-            res = self._default_alert_sender(plain, html_text=html_text)
+            res = self._default_alert_sender(
+                plain,
+                html_text=html_text,
+                disable_notification=disable_notification,
+            )
         else:
             res = self._alert_sender(html_text or plain)
         has_errors = bool(res.get("errors")) if isinstance(res, dict) else False
         sent_list = list(res.get("sent") or []) if isinstance(res, dict) else []
         is_configured = bool(res.get("configured", True)) if isinstance(res, dict) else True
         if (not has_errors and sent_list) or (not is_configured):
+            if replace_kv_key:
+                new_mid = res.get("telegram_message_id") if isinstance(res, dict) else None
+                old_mid = self._get_int_kv(replace_kv_key)
+                if isinstance(new_mid, int) and new_mid > 0:
+                    if old_mid and old_mid != new_mid:
+                        try:
+                            self._message_deleter(old_mid)
+                        except Exception:
+                            pass
+                    self._set_kv(replace_kv_key, str(new_mid), now)
             with self._lock:
                 self._sent_keys.add(key)
             if self._store is not None:
@@ -681,6 +888,42 @@ class DeadmanMonitor:
             )
         return {"heartbeats": hb_cnt, "alerts": al_cnt}
 
+    @staticmethod
+    def _format_node_digest_lines(nodes: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+        if not nodes:
+            return ["Trạng thái: Chưa có node gửi nhịp"], ["• Trạng thái: <code>Chưa có node gửi nhịp</code>"]
+        plain_out: list[str] = []
+        html_out: list[str] = []
+        icon_map = {"OK": "🟢", "WARNING": "🟡", "CRITICAL": "🚨", "STALE": "🔴"}
+        for n in nodes:
+            st = str(n.get("status") or "OK")
+            ic = icon_map.get(st, "•")
+            lbl = str(n.get("account_label") or "NODE")
+            eq = n.get("equity")
+            bal = n.get("balance")
+            pos = n.get("open_positions")
+            orp = n.get("orphan_no_sl")
+            dd = n.get("daily_dd_pct")
+            if eq is not None or bal is not None:
+                eq_s = f"${float(eq):,.2f}" if eq is not None else "—"
+                bal_s = f"${float(bal):,.2f}" if bal is not None else "—"
+                pnl_s = ""
+                if eq is not None and bal is not None:
+                    pnl_s = f" ({float(eq) - float(bal):+.2f})"
+                pos_s = str(pos) if pos is not None else "—"
+                orp_s = f" · thiếu SL {orp}" if (orp is not None and int(orp) > 0) else ""
+                dd_s = f"{float(dd):.2f}%" if dd is not None else "—"
+                plain_out.append(f"{lbl} [{st}] | Eq {eq_s}{pnl_s} | Bal {bal_s} | Lệnh mở {pos_s}{orp_s} | DD ngày {dd_s}")
+                html_out.append(
+                    f"{ic} <code>{html.escape(lbl)}</code> · <b>{html.escape(st)}</b>\n"
+                    f"  Eq <code>{html.escape(eq_s)}</code>{html.escape(pnl_s)} · Bal <code>{html.escape(bal_s)}</code>\n"
+                    f"  Lệnh mở: <code>{html.escape(pos_s)}</code>{html.escape(orp_s)} · DD ngày: <code>{html.escape(dd_s)}</code>"
+                )
+            else:
+                plain_out.append(f"{lbl} [{st}]")
+                html_out.append(f"{ic} <code>{html.escape(lbl)}</code> · <b>{html.escape(st)}</b>")
+        return plain_out, html_out
+
     def check_scheduled_digests(self) -> list[str]:
         if not self.enable_scheduled_digests:
             return []
@@ -692,11 +935,7 @@ class DeadmanMonitor:
             return []
         snap = self.snapshot()
         nodes = snap.get("nodes", [])
-        node_summary = (
-            ", ".join(f"{n['account_label']}={n['status']}" for n in nodes)
-            if nodes
-            else "Chưa có node gửi nhịp"
-        )
+        n_plain, n_html = self._format_node_digest_lines(nodes)
         sent_keys: list[str] = []
         if dt_utc.weekday() == 0:
             iso_year, iso_week, _ = dt_vn.isocalendar()
@@ -708,15 +947,13 @@ class DeadmanMonitor:
             upcoming = self.upcoming_red_news(days=7, now_ts=now)
             lines_plain = [
                 f"BÁO CÁO TUẦN ({dt_vn.strftime('%d/%m/%Y')} 07:00 VN)",
-                f"Trạng thái: {node_summary}",
-                f"7 ngày qua: {stats['heartbeats']} nhịp tim | {stats['alerts']} cảnh báo",
-                f"Tin đỏ 7 ngày tới: {len(upcoming)} sự kiện",
+                *n_plain,
+                f"7 ngày qua: {stats['alerts']} cảnh báo | Tin đỏ tuần tới: {len(upcoming)} sự kiện",
             ]
             lines_html = [
                 f"📊 <b>BÁO CÁO TUẦN ({html.escape(dt_vn.strftime('%d/%m/%Y'))} 07:00 VN)</b>",
-                f"• Trạng thái: <code>{html.escape(node_summary)}</code>",
-                f"• 7 ngày qua: <b>{stats['heartbeats']}</b> nhịp tim · <b>{stats['alerts']}</b> cảnh báo",
-                f"• Tin đỏ 7 ngày tới: <b>{len(upcoming)}</b> sự kiện",
+                *n_html,
+                f"• 7 ngày qua: <b>{stats['alerts']}</b> cảnh báo · Tin đỏ tuần tới: <b>{len(upcoming)}</b> sự kiện",
             ]
             for ev in upcoming[:8]:
                 row = f"{ev['vn_time']} | {ev['ccy']} | {ev['event']}"
@@ -739,23 +976,30 @@ class DeadmanMonitor:
                 for ev in self.upcoming_red_news(days=1, now_ts=now)
                 if datetime.fromtimestamp(ev["utc_ts"], VN_TZ).date() == dt_vn.date()
             ]
+            ev_txt = f"{len(today_events)} sự kiện" if today_events else "Không có"
             lines_plain = [
                 f"BÁO CÁO NGÀY ({dt_vn.strftime('%d/%m/%Y')} 07:00 VN)",
-                f"Trạng thái: {node_summary}",
-                f"24h qua: {stats['heartbeats']} nhịp tim | {stats['alerts']} cảnh báo",
-                f"Tin đỏ hôm nay: {len(today_events)} sự kiện",
+                *n_plain,
+                f"24h qua: {stats['alerts']} cảnh báo | Tin đỏ hôm nay: {ev_txt}",
             ]
             lines_html = [
                 f"🌅 <b>BÁO CÁO NGÀY ({html.escape(dt_vn.strftime('%d/%m/%Y'))} 07:00 VN)</b>",
-                f"• Trạng thái: <code>{html.escape(node_summary)}</code>",
-                f"• 24h qua: <b>{stats['heartbeats']}</b> nhịp tim · <b>{stats['alerts']}</b> cảnh báo",
-                f"• Tin đỏ hôm nay: <b>{len(today_events)}</b> sự kiện",
+                *n_html,
+                f"• 24h qua: <b>{stats['alerts']}</b> cảnh báo · Tin đỏ hôm nay: <b>{html.escape(ev_txt)}</b>",
             ]
             for ev in today_events[:5]:
                 row = f"{ev['vn_time']} | {ev['ccy']} | {ev['event']}"
                 lines_plain.append(f"- {row}")
                 lines_html.append(f"  - <code>{html.escape(row)}</code>")
-            if self._send_deduped_notice(key, "\n".join(lines_plain), "\n".join(lines_html), now):
+            # Auto-delete previous morning's Daily digest & send silently so chat stays clean!
+            if self._send_deduped_notice(
+                key,
+                "\n".join(lines_plain),
+                "\n".join(lines_html),
+                now,
+                disable_notification=True,
+                replace_kv_key="daily_digest_msg_id",
+            ):
                 sent_keys.append(key)
         return sent_keys
 
@@ -765,6 +1009,8 @@ class DeadmanMonitor:
         html_text: str = "",
         *,
         skip_channels: set[str] | None = None,
+        disable_notification: bool = False,
+        edit_message_id: int | None = None,
     ) -> dict[str, Any]:
         skip = skip_channels or set()
         return dispatch_alert_message(
@@ -773,6 +1019,8 @@ class DeadmanMonitor:
             telegram_bot_token="" if "telegram" in skip else os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_chat_id="" if "telegram" in skip else os.environ.get("TELEGRAM_CHAT_ID", "").strip(),
             webhook_url="" if "webhook" in skip else os.environ.get("ALERT_WEBHOOK_URL", "").strip(),
+            disable_notification=disable_notification,
+            edit_message_id=edit_message_id,
         )
 
     def verify_ingest_token(self, auth_header: str) -> tuple[bool, str]:
@@ -841,16 +1089,47 @@ class DeadmanMonitor:
             reasons.append(f"REGIME={regime}")
         return status, reasons
 
-    def _emit_alert(self, node: NodeState, event_key: str, text: str, now: float, *, html_text: str = "") -> None:
-        if node.last_alert_key == event_key and (now - node.last_alert_ts) < self.alert_cooldown_sec:
+    def _emit_alert(
+        self,
+        node: NodeState,
+        event_key: str,
+        text: str,
+        now: float,
+        *,
+        html_text: str = "",
+        cooldown_sec: int | None = None,
+        edit_kv_key: str = "",
+        disable_notification: bool = False,
+    ) -> None:
+        eff_cooldown = self.alert_cooldown_sec if cooldown_sec is None else max(30, int(cooldown_sec))
+        edit_mid = self._kv_state.get(edit_kv_key, "") if edit_kv_key else ""
+        edit_mid_int: int | None = None
+        if edit_mid:
+            try:
+                v = int(edit_mid)
+                if v > 0:
+                    edit_mid_int = v
+            except Exception:
+                edit_mid_int = None
+
+        # When editing an existing STALE bubble in-place, refresh quietly on alert_cooldown_sec;
+        # without an existing message_id (e.g. non-edit fallback), honor eff_cooldown (e.g. 60m).
+        gate_sec = self.alert_cooldown_sec if (edit_mid_int is not None and event_key == "STALE_OFFLINE") else eff_cooldown
+        if node.last_alert_key == event_key and (now - node.last_alert_ts) < gate_sec:
             return
         # R2-08: Per-channel cooldown prevents re-spamming Telegram if only secondary webhook failed!
         already_sent_channels = {
             ch for (lbl, ek, ch), ts in self._channel_cooldown.items()
-            if lbl == node.account_label and ek == event_key and (now - ts) < self.alert_cooldown_sec
+            if lbl == node.account_label and ek == event_key and (now - ts) < gate_sec
         }
         if self._alert_sender == self._default_alert_sender:
-            res = self._default_alert_sender(text, html_text=html_text, skip_channels=already_sent_channels)
+            res = self._default_alert_sender(
+                text,
+                html_text=html_text,
+                skip_channels=already_sent_channels,
+                disable_notification=disable_notification,
+                edit_message_id=edit_mid_int,
+            )
         else:
             res = self._alert_sender(html_text or text)
         sent_list = list(res.get("sent") or []) if isinstance(res, dict) else []
@@ -862,6 +1141,20 @@ class DeadmanMonitor:
         if (not has_errors and was_sent) or (not is_configured):
             node.last_alert_key = event_key
             node.last_alert_ts = now
+            node.alert_emitted_for_incident = (event_key != "RECOVERED")
+            if edit_kv_key and isinstance(res, dict):
+                new_mid = res.get("telegram_message_id")
+                if isinstance(new_mid, int) and new_mid > 0:
+                    self._kv_state[edit_kv_key] = str(new_mid)
+                    if self._store is not None:
+                        try:
+                            self._store.set_kv_state(edit_kv_key, str(new_mid), now)
+                        except Exception:
+                            pass
+        # Avoid filling alert/heartbeat logs with routine in-place STALE edits
+        is_inplace_edit = bool(isinstance(res, dict) and res.get("telegram_edited"))
+        if is_inplace_edit:
+            return
         rec = {
             "utc": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "account_label": node.account_label,
@@ -883,10 +1176,14 @@ class DeadmanMonitor:
         with self._lock:
             existed_mem = key in self._nodes
             self._nodes.pop(key, None)
+            self._kv_state.pop(f"stale_msg:{key}", None)
+            self._kv_state.pop(f"disc_since:{key}", None)
             existed_db = False
             if self._store is not None:
                 try:
                     existed_db = self._store.delete_node(key)
+                    self._store.delete_kv_state(f"stale_msg:{key}")
+                    self._store.delete_kv_state(f"disc_since:{key}")
                 except Exception as exc:
                     print(f"[WARN] Postgres delete_node error: {exc}", flush=True)
             return bool(existed_mem or existed_db)
@@ -928,19 +1225,78 @@ class DeadmanMonitor:
                     print(f"[WARN] Postgres save_node_and_heartbeat error: {exc}", flush=True)
 
             if prev_status in ("STALE", "CRITICAL", "WARNING") and status == "OK":
-                html_msg, plain_msg = format_alert_message(
-                    kind="RECOVERED",
-                    label=label,
-                    now_ts=now,
-                    hb=hb,
-                    stale_after_sec=self.stale_after_sec,
+                should_notify_rec = node.alert_emitted_for_incident or (
+                    prev_status == "STALE" and node.last_alert_key == "STALE_OFFLINE"
                 )
-                self._emit_alert(node, "RECOVERED", plain_msg, now, html_text=html_msg)
+                node.disconnect_since_ts = 0.0
+                stale_kv = f"stale_msg:{label}"
+                disc_kv = f"disc_since:{label}"
+                self._kv_state.pop(stale_kv, None)
+                self._kv_state.pop(disc_kv, None)
+                if self._store is not None:
+                    try:
+                        self._store.delete_kv_state(stale_kv)
+                        self._store.delete_kv_state(disc_kv)
+                    except Exception:
+                        pass
+                if should_notify_rec:
+                    html_msg, plain_msg = format_alert_message(
+                        kind="RECOVERED",
+                        label=label,
+                        now_ts=now,
+                        hb=hb,
+                        stale_after_sec=self.stale_after_sec,
+                    )
+                    self._emit_alert(node, "RECOVERED", plain_msg, now, html_text=html_msg)
+                    node.alert_emitted_for_incident = False
             elif status in ("CRITICAL", "WARNING"):
                 stable_keys = [
                     r.split("=", 1)[0] if r.startswith(("INNER_HEARTBEAT_STALE=", "INNER_HEARTBEAT_FUTURE=", "DAILY_DD=")) else r
                     for r in reasons
                 ]
+                is_transient_disc = (
+                    status == "CRITICAL"
+                    and "BROKER_DISCONNECTED" in stable_keys
+                    and set(stable_keys).issubset(TRANSIENT_DISCONNECT_REASONS)
+                )
+                disc_kv = f"disc_since:{label}"
+                if is_transient_disc:
+                    if node.disconnect_since_ts <= 0.0:
+                        saved_disc = self._kv_state.get(disc_kv, "")
+                        try:
+                            node.disconnect_since_ts = float(saved_disc) if saved_disc else now
+                        except Exception:
+                            node.disconnect_since_ts = now
+                        self._kv_state[disc_kv] = str(node.disconnect_since_ts)
+                        if self._store is not None:
+                            try:
+                                self._store.set_kv_state(disc_kv, str(node.disconnect_since_ts), now)
+                            except Exception:
+                                pass
+                    disc_age = now - node.disconnect_since_ts
+                    if disc_age < self.broker_disconnect_grace_sec:
+                        # Suppress nightly rollover blips (< 3m), while keeping status=CRITICAL on /api/status!
+                        return {
+                            "ok": True,
+                            "order_send_count": ORDER_SEND_COUNT,
+                            "persistence": "postgres" if self._store is not None else "memory",
+                            "account_label": label,
+                            "status": status,
+                            "reasons": reasons,
+                            "alert_debounced": True,
+                            "disconnect_age_sec": int(disc_age),
+                            "received_utc": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        }
+                else:
+                    if node.disconnect_since_ts > 0.0:
+                        node.disconnect_since_ts = 0.0
+                        self._kv_state.pop(disc_kv, None)
+                        if self._store is not None:
+                            try:
+                                self._store.delete_kv_state(disc_kv)
+                            except Exception:
+                                pass
+
                 key = f"{status}:{'|'.join(stable_keys)}"
                 html_msg, plain_msg = format_alert_message(
                     kind=status,
@@ -951,6 +1307,8 @@ class DeadmanMonitor:
                     stale_after_sec=self.stale_after_sec,
                 )
                 self._emit_alert(node, key, plain_msg, now, html_text=html_msg)
+            else:
+                node.disconnect_since_ts = 0.0
 
             return {
                 "ok": True,
@@ -992,7 +1350,15 @@ class DeadmanMonitor:
                         age_sec=age,
                         stale_after_sec=self.stale_after_sec,
                     )
-                    self._emit_alert(node, "STALE_OFFLINE", plain_msg, now, html_text=html_msg)
+                    self._emit_alert(
+                        node,
+                        "STALE_OFFLINE",
+                        plain_msg,
+                        now,
+                        html_text=html_msg,
+                        cooldown_sec=self.stale_remind_cooldown_sec,
+                        edit_kv_key=f"stale_msg:{node.account_label}",
+                    )
                     staled.append({"account_label": node.account_label, "age_s": int(age)})
         return staled
 
@@ -1045,6 +1411,7 @@ class DeadmanMonitor:
                 "utc": datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "stale_after_sec": self.stale_after_sec,
                 "nodes": nodes_out,
+                "last_digest_keys": sorted(k for k in self._sent_keys if k.startswith(("daily:", "weekly:")))[-5:],
                 "recent_alerts": list(self.alerts_emitted)[-10:],
             }
 
@@ -1239,6 +1606,8 @@ def main() -> int:
         require_view_token=req_view,
         stale_after_sec=int(os.environ.get("STALE_AFTER_SEC", str(DEFAULT_STALE_AFTER_SEC))),
         alert_cooldown_sec=int(os.environ.get("ALERT_COOLDOWN_SEC", str(DEFAULT_ALERT_COOLDOWN_SEC))),
+        stale_remind_cooldown_sec=int(os.environ.get("STALE_REMIND_COOLDOWN_SEC", str(DEFAULT_STALE_REMIND_COOLDOWN_SEC))),
+        broker_disconnect_grace_sec=int(os.environ.get("BROKER_DISCONNECT_GRACE_SEC", str(DEFAULT_BROKER_DISCONNECT_GRACE_SEC))),
         expected_nodes=expected_nodes,
         pg_store=pg_store,
         calendar_path=DEFAULT_CALENDAR_PATH,
