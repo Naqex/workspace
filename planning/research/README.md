@@ -1,9 +1,15 @@
 # Tra Cứu Research Đã Có (Active Index)
 
+> **Kiểm toán lô EA Telegram (`31/12/2026`):** [TELEGRAM-EA-BATCH-AUDIT-20261231.md](TELEGRAM-EA-BATCH-AUDIT-20261231.md) — `40/40` biến thể đơn âm cả A/B; `3/3` bot lưới/nhồi phá FTMO `-5%/-10%`. Chỉ `Position Sizer_MT5/MT4.zip` sạch.
+
+> **Kiểm chứng hộp H1 (`31/12/2026`):** [H1-COACH-ZONE-BACKTEST-20261231.md](H1-COACH-ZONE-BACKTEST-20261231.md) — `TIER_3_DEAD_NO_EDGE` (`23/24` âm, `p = 0.50`, `holdout=0`); chỉ dùng tập đọc chart.
+
 > **Quy tắc tra cứu:** Xem SSOT tổng thể tại [TOP1-SOLO-QUANT-MASTER-PLAN.md](../TOP1-SOLO-QUANT-MASTER-PLAN.md), trạng thái phiên tại [CURRENT-CONTEXT.md](../CURRENT-CONTEXT.md), và sổ đăng ký máy đọc tại [PORTFOLIO-REGISTRY.json](PORTFOLIO-REGISTRY.json).
 > Kiểm tra metadata bằng `python -X utf8 tooling/ai-engines/research_inventory.py` ([catalogue JSON](STRATEGY-CATALOGUE-20261107.json) · [hướng dẫn](STRATEGY-CATALOGUE-20261107.md#tra-bằng-chứng-đã-gắn-nhãn)).
 
 **Cập nhật kiểm chứng T3/C10 03/12/2026:** [hồ sơ local mới](../../.runtime/offensive5/owner-event-repair/qualification/EXECUTION-FOLLOWUP.md) đối soát vòng đời native một vé 2024, mười case trễ Tester, deal Demo cũ và điểm đo Trader. Chưa chứng nhận ví hai vé/tái đầu tư, payout thật hoặc so khớp EA–Trader trên runtime thật; chưa cho phép mua vé/triển khai. [Bảng độ nhạy chi phí](../../.runtime/offensive5/owner-event-repair/qualification/REPORT.md) và kết quả Wave 5 bên dưới giữ phạm vi lịch sử của từng mô hình.
+
+**Điều khoản FTMO (`21/12/2026`):** [contract-fit](FTMO-CHALLENGE-TERMS-FIT-20261221.md) chốt `PARTIAL / BLOCKED` (`2-Step 10K`): mục `7.2` chưa xác nhận EA/VPS; Forbidden Practices cấm `>2.000 req/ngày`; VPN/VPS FAQ tránh US; cần cổng risk riêng (`Demo 2,25–3%`).
 
 ## 0A. Chiến Dịch Total Offensive #5 v5.3 FINAL (`28/11/2026` — Deep Alpha Factory & Quang Phổ `5` Bậc × `4` Pha)
 

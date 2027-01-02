@@ -16,7 +16,6 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTS = {
     "projects/trader": "https://github.com/Naqex/trader.git",
-    "projects/vi-dubber": "https://github.com/Naqex/vi-dubber.git",
     "projects/quant-trading": "https://github.com/Naqex/quant-trading.git",
     "tooling/reverse-skill": "https://github.com/zhaoxuya520/reverse-skill.git",
 }

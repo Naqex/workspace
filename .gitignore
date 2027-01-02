@@ -70,6 +70,8 @@ desktop.ini
 
 # Previous Trader checkout retained temporarily for the owned runtime and WIP.
 /projects/mt5-tradingview-backtester/
+# Standalone repo (not a workspace submodule); kept locally for its own .git/venv/worktree.
+/projects/vi-dubber/
 /config/ftmo_free_trial.env
 /research/bot_reverse_lab/inbox/*
 !/research/bot_reverse_lab/inbox/.gitkeep
