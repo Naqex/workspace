@@ -34,11 +34,23 @@ param(
     [switch]$DryRun,
     [switch]$SkipProcessCheck,
     [switch]$EnableWebhook,
-    [long]$NowUtcOverride = 0
+    [long]$NowUtcOverride = 0,
+    [int]$BrokerUtcOffsetHours = -99
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+function Get-FtmoServerUtcOffsetHours {
+    param([long]$UtcTs)
+    $dt = [DateTimeOffset]::FromUnixTimeSeconds($UtcTs).UtcDateTime
+    $m8 = [DateTime]::new($dt.Year, 3, 8, 7, 0, 0, [DateTimeKind]::Utc)
+    $dstStart = $m8.AddDays((7 - [int]$m8.DayOfWeek) % 7)
+    $n1 = [DateTime]::new($dt.Year, 11, 1, 6, 0, 0, [DateTimeKind]::Utc)
+    $dstEnd = $n1.AddDays((7 - [int]$n1.DayOfWeek) % 7)
+    if ($dt -ge $dstStart -and $dt -lt $dstEnd) { return 3 }
+    return 2
+}
 
 function Resolve-DefaultStateDir {
     param([string]$InputDir)
@@ -190,7 +202,7 @@ $hbData = $null
 $hbAgeSec = $null
 if ([string]::IsNullOrWhiteSpace($HeartbeatPath)) {
     if ($status -eq "OK") { $status = "WARNING" }
-    $alerts.Add("HEARTBEAT_PATH_UNSET: pass -HeartbeatPath pointing to MQL5\\Files\\naqex_heartbeat.json")
+    $alerts.Add("HEARTBEAT_PATH_UNSET: pass -HeartbeatPath pointing to MQL5\\Files\\naqex_master_v103_heartbeat.json (standalone v103) or naqex_heartbeat.json (primary)")
 } elseif (-not (Test-Path -LiteralPath $HeartbeatPath)) {
     $status = "CRITICAL"
     $alerts.Add("HEARTBEAT_MISSING: file not found at '$HeartbeatPath'")
@@ -233,11 +245,18 @@ if ([string]::IsNullOrWhiteSpace($HeartbeatPath)) {
                 $alerts.Add("QUOTE_FEED_MISSING_OR_ZERO: quote_ts missing or <= 0 during active market hours")
             } else {
                 $qTs = [long]$hbData.quote_ts
-                # Guard against MT5 broker server time offset (UTC+2/+3) by measuring abs delta > 4h vs server/UTC drift
-                $qDelta = $nowUtcTs - $qTs
-                if ($qDelta -gt ($StaleAfterSec * 2) -and $qDelta -lt 7200) {
+                $offsetHours = $BrokerUtcOffsetHours
+                if ($offsetHours -eq -99) {
+                    if (($hbProps -contains "account_server") -and ([string]$hbData.account_server -match "^FTMO")) {
+                        $offsetHours = Get-FtmoServerUtcOffsetHours -UtcTs $nowUtcTs
+                    } else {
+                        $offsetHours = 0
+                    }
+                }
+                $qDelta = $nowUtcTs - ($qTs - ($offsetHours * 3600))
+                if ($qDelta -gt ($StaleAfterSec * 2)) {
                     if ($status -eq "OK") { $status = "WARNING" }
-                    $alerts.Add("QUOTE_FEED_STALE: quote_age=${qDelta}s > $($StaleAfterSec * 2)s")
+                    $alerts.Add("QUOTE_FEED_STALE: quote_age=${qDelta}s > $($StaleAfterSec * 2)s (broker_utc_offset=${offsetHours}h)")
                 }
             }
         }
@@ -250,7 +269,7 @@ if ([string]::IsNullOrWhiteSpace($HeartbeatPath)) {
             $alerts.Add("ORPHAN_NO_SL_POSITIONS: count=$($hbData.orphan_no_sl)")
         }
         $regime = [string]$hbData.regime
-        if ($regime -in @("AMBER_BRAKE", "RED_BRAKE")) {
+        if ($regime -match "AMBER_BRAKE|RED_BRAKE") {
             if ($status -eq "OK") { $status = "WARNING" }
             $alerts.Add("RISK_REGIME=${regime}: risk_mult=$($hbData.risk_mult)x static_dd=$($hbData.static_dd_pct)%")
         }

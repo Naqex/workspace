@@ -16,12 +16,18 @@ lý Git trong phạm vi được giao; owner chỉ cần xem kết quả và vi�
 | Việc hoãn, bug cần người khác theo dõi, chưa có nguồn trạng thái | Issue ngắn; tìm issue có sẵn trước |
 | Đã có PLAN/ledger theo dõi | Link nguồn đó; không tạo issue chỉ để lặp lại checklist |
 
-**Đã kiểm 09/11/2026:** `Naqex/workspace` và `Naqex/trader` đều yêu cầu PR,
-CI và áp protection cả admin; required approving reviews = 0. Vì vậy hai repo
-này vẫn dùng PR. Không đổi server settings hoặc bypass để có đường direct-main.
-Các repo khác kiểm policy thực tế trước khi chọn; thiếu quyền đọc thì không
-suy ra không có protection. Đây là lựa chọn phù hợp nhóm nhỏ của Naqex, không
-phải tuyên bố GitHub bắt mọi project phải làm giống nhau.
+**Đã kiểm 28/12/2026 (`Solo Fast Mode`):** `main` bị khóa branch protection (`enforce_admins=true`, bắt buộc 3 checks `Workspace contracts`, `Workspace secret scan`, `Trader UI registry`) nên **vẫn phải qua PR**. Ngược lại, nhánh làm việc hằng ngày **`codex/total-offensive-4` không bị khóa**. Theo quyết định của owner khi làm 1 mình:
+
+- **Solo Fast Mode (mặc định trên nhánh không bị khóa như `codex/total-offensive-4`):** với docs, ops, watchdog, Heroku và sửa nhỏ ít rủi ro (1 writer) → **bỏ bước tạo branch/PR và chờ CI 7–8 phút**. Trước khi commit & push thẳng, chạy lệnh kiểm nhanh `< 2s` bằng `python` hệ thống (cộng thêm focused pytest của file vừa sửa):
+  `python tooling/check_workspace.py; python tooling/github-workflow/check.py; python -m unittest tooling/ai-engines/tests/test_layer1_opsec_guard.py`
+- **Giữ PR + CI đầy đủ** khi: (a) merge vào `main` (hoặc repo/nhánh có branch protection), (b) đổi luật rủi ro/tiền thật/hợp đồng Demo có ký (`node2_t3_demo_10k_v1.json`, vẫn giữ `requires_merged_policy_commit` & `requires_green_ci`), hoặc (c) thay đổi lớn nhiều module.
+- Không đổi server settings hoặc bypass `main` protection.
+
+**Đã kiểm 09/11/2026:** `Naqex/workspace` (`main`) và `Naqex/trader` đều yêu cầu PR,
+CI và áp protection cả admin; required approving reviews = 0. Các repo khác kiểm
+policy thực tế trước khi chọn; thiếu quyền đọc thì không suy ra không có protection.
+Đây là lựa chọn phù hợp nhóm nhỏ của Naqex, không phải tuyên bố GitHub bắt mọi
+project phải làm giống nhau.
 
 ## Agent làm một đợt công việc
 

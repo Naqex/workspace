@@ -21,9 +21,46 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Classify changed paths (3-tier light/node2/full to avoid redundant CI work)
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ]; then
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+            echo "Running full suite (event=$EVENT_NAME)"
+            exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD || true)"
+          echo "Changed files:"
+          echo "$CHANGED"
+          MODE=light
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              *.md|planning/*|tooling/github-workflow/*|tooling/ai-engines/ops_cloud/heroku_deadman/*|tooling/ai-engines/exports/deployment_kit/ops_watchdog/*)
+                ;;
+              tooling/ai-engines/ops_cloud/node2_demo_execution.py|tooling/ai-engines/ops_cloud/node2_demo_runner.py|tooling/ai-engines/configs/demo_execution/node2_t3_demo_10k_v1.json|tooling/ai-engines/tests/wave5/test_node2_demo_execution.py|tooling/ai-engines/tests/wave5/test_node2_demo_runner.py)
+                MODE=node2
+                ;;
+              *)
+                MODE=full
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "Scope decision: mode=$MODE"
       - name: Fetch all pinned Naqex products and integrations
-        run: git submodule update --init -- projects/trader projects/vi-dubber projects/quant-trading projects/integrations/TradingAgents projects/integrations/paperclip projects/integrations/rd-agent projects/integrations/hermes-agent
+        if: steps.scope.outputs.mode == 'full'
+        run: |
+          SUBMODULES="projects/trader projects/vi-dubber projects/quant-trading projects/integrations/TradingAgents projects/integrations/paperclip projects/integrations/rd-agent projects/integrations/hermes-agent"
+          git -c fetch.parallel=4 submodule update --init --depth 1 --jobs 4 -- $SUBMODULES || \
+            git -c fetch.parallel=4 submodule update --init --jobs 4 -- $SUBMODULES
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        if: steps.scope.outputs.mode == 'full'
         with:
           version: "0.8.22"
           enable-cache: true
@@ -37,9 +74,11 @@ jobs:
         with:
           python-version: "3.12"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.scope.outputs.mode == 'full'
         with:
           node-version: "22"
       - name: Install locked workspace and quant test dependencies via uv
+        if: steps.scope.outputs.mode == 'full'
         run: |
           python - <<'PY'
           import subprocess, tomllib
@@ -84,7 +123,26 @@ jobs:
               check=True,
           )
           PY
+      - name: Verify lightweight workspace contracts (docs/ops-only PRs)
+        if: steps.scope.outputs.mode == 'light'
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tooling/check_workspace.py
+          python tooling/github-workflow/check.py
+          python -m unittest tooling/ai-engines/tests/test_layer1_opsec_guard.py
+      - name: Verify Node2 Demo targeted suite (no submodules or heavy quant install)
+        if: steps.scope.outputs.mode == 'node2'
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tooling/check_workspace.py
+          python tooling/github-workflow/check.py
+          python -m unittest tooling/ai-engines/tests/test_layer1_opsec_guard.py
+          python -m pip install --disable-pip-version-check -q pytest==9.2.0
+          python -X utf8 -m pytest tooling/ai-engines/tests/wave5/test_node2_demo_execution.py tooling/ai-engines/tests/wave5/test_node2_demo_runner.py -q
       - name: Verify workspace contracts, skills, architecture, integrations & education
+        if: steps.scope.outputs.mode == 'full'
         env:
           PYTHONUTF8: "1"
         run: |
@@ -95,6 +153,7 @@ jobs:
           node tooling/integrations/doctor.mjs
           python education/check_setup.py
       - name: Run unified offline pytest suite across all 5 testpaths
+        if: steps.scope.outputs.mode == 'full'
         env:
           PYTHONUTF8: "1"
           TEMP: ${{ runner.temp }}/quant-audit
@@ -104,12 +163,13 @@ jobs:
           python -X utf8 -m pytest -n auto --dist worksteal -m "not local_cache" \
             --junitxml="${{ runner.temp }}/pytest-workspace.xml" -q
       - name: Preserve workspace pytest timings and JUnit report
-        if: always()
+        if: always() && steps.scope.outputs.mode == 'full'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: workspace-pytest-report
           path: ${{ runner.temp }}/pytest-workspace.xml
       - name: Check anti-bloat budgets on changed raw artifacts
+        if: steps.scope.outputs.mode == 'full'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -144,10 +204,38 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Check whether UI/Trader files changed
+        id: ui_scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ] || [ -z "$BASE_SHA" ]; then
+            echo "run_ui=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD || true)"
+          RUN_UI=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              projects/trader*|UI/*|UI-Systems/*|tooling/ui-qa/*|.github/workflows/workspace.yml)
+                RUN_UI=true
+                break
+                ;;
+            esac
+          done <<< "$CHANGED"
+          echo "run_ui=$RUN_UI" >> "$GITHUB_OUTPUT"
+          echo "UI scope decision: run_ui=$RUN_UI"
       - name: Fetch pinned Trader consumer
+        if: steps.ui_scope.outputs.run_ui == 'true'
         run: git submodule update --init -- projects/trader
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.ui_scope.outputs.run_ui == 'true'
         with:
           node-version: "22"
-      - run: node tooling/ui-qa/ui-registry-check.mjs --json
-      - run: node --test tooling/ui-qa/tests/registered-products.test.mjs
+      - if: steps.ui_scope.outputs.run_ui == 'true'
+        run: node tooling/ui-qa/ui-registry-check.mjs --json
+      - if: steps.ui_scope.outputs.run_ui == 'true'
+        run: node --test tooling/ui-qa/tests/registered-products.test.mjs

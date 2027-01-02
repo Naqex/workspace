@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Chọn gói thi và mức rủi ro · Kết quả Đợt 5</title>
+<style>
+:root{
+  color-scheme:light;
+  --bg:#f6f8f5;
+  --paper:#fff;
+  --ink:#192d26;
+  --muted:#4e6359;
+  --line:#cbd8cf;
+  --accent:#196446;
+  --soft:#e6efe8;
+  --warn:#7c4b12;
+  --warnbg:#fff1dc
+}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#101b17;
+  --paper:#17271f;
+  --ink:#e8f2eb;
+  --muted:#b1c5b8;
+  --line:#405c4b;
+  --accent:#a0dfb8;
+  --soft:#213c2d;
+  --warn:#f2d095;
+  --warnbg:#3b2e1d
+}
+*{
+  box-sizing:border-box
+}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font:16px/1.55 "Segoe UI",system-ui,sans-serif;
+  font-variant-numeric:tabular-nums
+}
+.wrap{
+  max-width:1150px;
+  margin:auto;
+  padding:24px 28px 48px
+}
+header{
+  display:flex;
+  gap:16px;
+  align-items:center;
+  justify-content:space-between;
+  border-bottom:1px solid var(--line);
+  padding-bottom:15px
+}
+header p{
+  margin:0;
+  font-weight:650
+}
+h1{
+  font-size:clamp(26px,4vw,43px);
+  line-height:1.15;
+  margin:30px 0 13px;
+  letter-spacing:-.035em
+}
+h2{
+  font-size:clamp(23px,3vw,31px);
+  line-height:1.22;
+  margin:0 0 12px
+}
+h3{
+  font-size:18px;
+  margin:0 0 8px
+}
+p{
+  margin:0 0 14px
+}
+.muted,small{
+  color:var(--muted)
+}
+small{
+  font-size:14px
+}
+.lead{
+  max-width:80ch
+}
+.decision{
+  border-left:3px solid var(--accent);
+  padding-left:15px;
+  margin:22px 0
+}
+.controls{
+  display:flex;
+  flex-wrap:wrap;
+  gap:12px 22px;
+  align-items:end;
+  margin:22px 0
+}
+label{
+  display:grid;
+  gap:5px;
+  color:var(--muted);
+  font-size:14px
+}
+select,button{
+  font:inherit;
+  color:var(--ink);
+  background:var(--paper);
+  border:1px solid var(--line);
+  padding:9px 12px;
+  border-radius:5px;
+  min-height:42px
+}
+select{
+  min-width:0;
+  max-width:100%;
+  width:100%
+}
+.controls label{
+  min-width:0;
+  max-width:100%
+}
+button{
+  cursor:pointer
+}
+.theme{
+  white-space:nowrap
+}
+a{
+  color:var(--accent)
+}
+:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:3px
+}
+.summary{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:20px;
+  margin:24px 0
+}
+.summary article{
+  border-top:2px solid var(--accent);
+  padding-top:13px
+}
+.summary strong{
+  font-size:22px;
+  display:block;
+  color:var(--accent);
+  line-height:1.3;
+  margin:5px 0
+}
+section{
+  padding:35px 0;
+  border-top:1px solid var(--line);
+  margin-top:28px
+}
+.scroll{
+  overflow-x:auto;
+  max-width:100%;
+  margin:20px 0
+}
+table{
+  border-collapse:collapse;
+  font-size:14px;
+  width:100%;
+  min-width:640px
+}
+th,td{
+  padding:12px 10px;
+  border-bottom:1px solid var(--line);
+  text-align:left;
+  vertical-align:top
+}
+th{
+  background:var(--soft);
+  font-weight:650
+}
+td strong{
+  display:block
+}
+td small{
+  display:block;
+  font-size:14px;
+  line-height:1.45
+}
+.rank{
+  color:var(--accent);
+  font-weight:700
+}
+.research{
+  color:var(--warn);
+  background:var(--warnbg);
+  display:inline-block;
+  padding:2px 6px;
+  margin-top:5px;
+  border-radius:3px;
+  font-size:14px
+}
+.notice{
+  border-left:3px solid var(--warn);
+  padding-left:14px;
+  color:var(--muted);
+  max-width:90ch;
+  margin:18px 0
+}
+.scope{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:22px;
+  margin:23px 0
+}
+.scope article{
+  background:var(--soft);
+  padding:16px;
+  border-radius:5px
+}
+.scope ul{
+  margin:0;
+  padding-left:20px
+}
+.nav{
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px 22px;
+  margin:22px 0
+}
+.nav a{
+  font-weight:600
+}
+.pagination{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:15px;
+  margin-top:12px
+}
+.foot{
+  font-size:14px;
+  overflow-wrap:anywhere;
+  color:var(--muted);
+  padding-top:20px
+}
+.compact-only{
+  display:none
+}
+.compact .compact-only{
+  display:block
+}
+.compact .full-only{
+  display:none
+}
+.compact .wrap{
+  padding:16px;
+  max-width:900px
+}
+.compact h1{
+  font-size:26px;
+  margin-top:20px
+}
+.compact .summary{
+  display:none
+}
+.compact section{
+  padding:20px 0;
+  margin:0
+}
+.compact .full-intro{
+  display:none
+}
+.compact .controls{
+  gap:10px;
+  margin:10px 0
+}
+.compact .lead{
+  margin-bottom:10px
+}
+.compact-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:14px;
+  margin-top:16px
+}
+.compact-grid p{
+  padding-top:10px;
+  border-top:1px solid var(--line);
+  margin:0
+}
+.compact-grid strong{
+  display:block;
+  font-size:21px;
+  color:var(--accent)
+}
+.compact-grid small{
+  display:block
+}
+.compact .scope{
+  display:none
+}
+details summary{
+  cursor:pointer;
+  color:var(--accent);
+  font-weight:650
+}
+details p{
+  margin-top:12px
+}
+@media(max-width:620px){
+  .wrap{
+    padding:16px
+  }
+  .summary,.scope{
+    grid-template-columns:1fr
+  }
+  .summary{
+    gap:14px
+  }
+  .summary article{
+    padding-top:9px
+  }
+  .controls label{
+    flex:1;
+    min-width:135px
+  }
+  h1{
+    margin-top:24px
+  }
+  .pagination{
+    flex-wrap:wrap
+  }
+  .compact .summary strong{
+    font-size:19px
+  }
+  .compact .summary{
+    gap:10px
+  }
+}
+</style>
+</head>
+<body class="__REPORT_KIND__">
+<div class="wrap">
+<header><p>Báo cáo cho người vận hành · Đợt 5</p><button id="theme" class="theme" aria-pressed="false">Chế độ tối</button></header>
+<h1>Chọn gói thi và mức rủi ro</h1>
+<p class="lead muted">“Tốc độ thi” ở đây là mức rủi ro bot dùng ở mỗi giai đoạn. Tăng mức này có thể giúp chạm mục tiêu sớm hơn, đồng thời tăng khả năng rớt.</p>
+<div class="summary">
+<article><small>Gói có phí thấp nhất để bắt đầu</small><strong>10K</strong><p id="cheap"></p></article>
+<article><small>Phí thấp nhất trên cùng quy mô</small><strong>100K và 200K ngang nhau</strong><p id="efficient"></p></article>
+<article><small>Cân bằng trong nhóm đã mô phỏng</small><strong>v1.03 cân bằng</strong><p id="balance"></p></article>
+</div>
+<p class="notice full-intro">Kết quả lợi nhuận bên dưới là mô phỏng dữ liệu tới hết 2024. Giá thường và giá Black Friday dùng bảng giá Việt Nam đã lưu ngày 26/11/2026, gồm giả định phí thanh toán 2,5%. Giá checkout hôm nay chưa được xác nhận lại theo từng gói.</p>
+<p class="compact-only" id="full-link"><a href="wave5_packages_and_risk.html">Mở bảng xếp hạng đầy đủ</a> · <a href="wave5_owner_story.html">Đọc hành trình bot bằng lời dễ hiểu</a></p>
+<nav class="nav full-only" aria-label="Ba câu hỏi"><a href="#packages">Gói nào hiệu quả?</a><a href="#speeds">Mức rủi ro nào có lời?</a><a href="#combinations">Đã trộn những gì?</a></nav>
+<section id="packages" class="full-only">
+<h2>Gói nào hiệu quả để bắt đầu?</h2>
+<p>Đọc riêng hai thứ. Phí mua cho biết cần bao nhiêu tiền ban đầu. Phí trên cùng quy mô cho biết gói nào mua được nhiều quy mô tài khoản hơn với cùng số tiền. “10K” nghĩa là tài khoản mô phỏng có 10.000 USD, được cấp khi vượt qua hai vòng.</p>
+<div class="scroll" tabindex="0" aria-label="Giá năm cỡ tài khoản"><table><thead><tr><th>Hạng theo phí / quy mô</th><th>Gói</th><th>Giá thường, đã tính thanh toán</th><th>Black Friday, đã tính thanh toán</th><th>Phí thường / mỗi 100K</th><th>Phí sale / mỗi 100K</th></tr></thead><tbody id="package-rows"></tbody></table></div>
+<p class="decision" id="package-answer"></p>
+<p class="muted">100K và 200K có cùng phí trên quy mô theo bảng này. Kết quả một vé mới được mô phỏng trực tiếp ở 10K và 100K. Lợi nhuận của 25K, 50K và 200K chưa có phép so sánh đơn vé cùng cấu hình trong Đợt 5.</p>
+<h3>Nếu dùng một khoản vốn để mua nhiều vé</h3>
+<div class="controls"><label>Vốn để mua vé<select id="basket-budget"></select></label><label>Bảng giá<select id="basket-price"><option value="regular">Giá thường</option><option value="sale">Black Friday</option></select></label></div>
+<p id="basket-count" class="muted"></p>
+<div class="scroll" tabindex="0" aria-label="Xếp hạng giỏ vé theo quy mô mua được"><table><thead><tr><th>Hạng</th><th>Các vé trong giỏ</th><th>Tổng phí</th><th>Quy mô nếu tất cả đậu</th><th>Số vé</th></tr></thead><tbody id="basket-rows"></tbody></table></div>
+<p class="notice">Bảng giỏ vé chỉ xếp theo quy mô mua được, sau đó phí thấp hơn và số vé ít hơn. Phạm vi tối đa 12 vé và tổng quy mô 400K theo giới hạn mô hình. Bảng này chưa tính xác suất đậu hay lợi nhuận cả giỏ. Với giá sale, giả định tất cả vé trong giỏ được hưởng giá đã lưu.</p>
+</section>
+<section id="speeds">
+<h2>Mức rủi ro nào có lời nhất?</h2>
+<div class="controls">
+<label>Gói đã mô phỏng<select id="single-capital"><option value="100000">100K</option><option value="10000">10K</option></select></label>
+<label>Chi phí khớp lệnh<select id="cost"><option value="1">Mức cơ sở</option><option value="1.5">Cao hơn 50%</option><option value="2">Cao gấp đôi</option></select></label>
+<label>Giá vé<select id="single-price"><option value="regular">Giá thường</option><option value="sale">Black Friday · khoảng tính từ phí</option></select></label>
+<label class="full-only">Xếp hạng theo<select id="single-sort"><option value="ev_usd">Tiền lãi kỳ vọng sau 2 năm</option><option value="ev_per_fee">Lãi kỳ vọng / phí vé</option><option value="payout_all_days">Rút lần đầu sớm hơn, tính mọi vé</option><option value="loss_pct">Ít nguy cơ hòa/lỗ hơn</option></select></label>
+<label class="compact-only">Cách đặt rủi ro<select id="single-schedule"></select></label>
+</div>
+<p id="speed-answer" class="decision full-only"></p>
+<div class="compact-only"><p id="compact-label"></p><div class="compact-grid">
+<p><small>Đậu cả hai vòng trong một năm</small><strong id="compact-pass"></strong></p>
+<p><small>Rút đầu, tính cả vé rớt/chưa rút</small><strong id="compact-days"></strong></p>
+<p><small>Hòa hoặc lỗ sau hai năm</small><strong id="compact-loss"></strong></p>
+<p><small>Mất tài khoản quỹ trong năm đầu</small><strong id="compact-funded"></strong></p>
+</div><p style="margin-top:16px"><small>Lãi kỳ vọng sau hai năm</small><strong id="compact-ev" style="display:block"></strong></p>
+<p class="muted">Mô phỏng tới hết 2024. Giá vé lưu ngày 26/11/2026. Mỗi đường đơn vé mua một vé.</p></div>
+<div class="scroll full-only" tabindex="0" aria-label="Xếp hạng các mức rủi ro"><table><thead><tr><th>Hạng</th><th>Cách đặt rủi ro</th><th>Lãi kỳ vọng sau 2 năm</th><th>Lãi kỳ vọng / phí</th><th>Đậu 2 vòng trong 1 năm</th><th>Rút đầu, tính mọi vé</th><th>Hòa/lỗ sau 2 năm</th><th>Mất quỹ năm đầu</th></tr></thead><tbody id="speed-rows"></tbody></table></div>
+<p class="notice full-only" id="sale-note"></p>
+<p class="muted full-only">Tiền kỳ vọng là trung bình trên mọi kịch bản, có thể cao hơn kết quả thường gặp nếu một số đường lãi lớn. Thời gian một vé gồm cả vé rớt hoặc chưa rút được, được chặn ở 730 ngày. Mô hình đơn vé chưa mô phỏng mua lại vé sau khi rớt.</p>
+</section>
+<section id="combinations" class="full-only">
+<h2>Đã trộn những gì, còn thiếu gì?</h2>
+<div class="scope">
+<article><h3>Đã có kết quả</h3><ul><li>54 cấu hình một vé, còn 48 cấu hình riêng sau khi gộp hai tên cùng cách đặt rủi ro.</li><li>972 cấu hình đội quỹ, mỗi cấu hình có 10.000 đường mô phỏng.</li><li>6 mức rủi ro × 9 mức vốn × 3 cách mở vé × 3 cách chia tiền × 2 mức chi phí.</li><li>Đội quỹ chọn các gói 10K, 25K, 50K, 100K, 200K theo tiền còn lại.</li></ul></article>
+<article><h3>Chưa có kết quả cùng phạm vi</h3><ul><li>Đội quỹ dùng nhiều mức rủi ro khác nhau cùng lúc.</li><li>Chạy lại dòng tiền đội quỹ với giá Black Friday ban đầu rồi giá thường khi mua tiếp.</li><li>So lợi nhuận đơn vé đủ cả năm cỡ tài khoản.</li><li>Mọi cách trộn gói tùy ý. Bảng giỏ vé phía trên mới tính phí và quy mô.</li></ul></article>
+</div>
+<h3>Xếp hạng đầy đủ các cấu hình đội quỹ đã chạy</h3>
+<div class="controls">
+<label>Vốn ban đầu<select id="fleet-budget"></select></label>
+<label>Chi phí khớp lệnh<select id="fleet-cost"><option value="1">Mức cơ sở</option><option value="1.5">Cao hơn 50%</option></select></label>
+<label>Xếp hạng theo<select id="fleet-sort"><option value="median_usd">Lãi ở kịch bản giữa sau 3 năm</option><option value="mean_usd">Lãi trung bình sau 3 năm</option><option value="ruin_pct">Ít nguy cơ hết vốn hơn</option></select></label>
+<label>Nhóm cấu hình<select id="fleet-filter"><option value="all">Hiện toàn bộ</option><option value="operational">Ẩn hai mức rủi ro chỉ nghiên cứu</option></select></label>
+</div>
+<p id="fleet-answer" class="decision"></p>
+<div class="scroll" tabindex="0" aria-label="Bảng xếp hạng đội quỹ"><table><thead><tr><th>Hạng</th><th>Mức rủi ro / cách dùng vốn</th><th>Lãi ở kịch bản giữa · 3 năm</th><th>Lãi trung bình · 3 năm</th><th>Hòa/lỗ · 2 năm</th><th>Hết vốn · 3 năm</th><th>Rút lần đầu</th></tr></thead><tbody id="fleet-rows"></tbody></table></div>
+<div class="pagination"><button id="prev">Trang trước</button><span id="pagination"></span><button id="next">Trang sau</button></div>
+<p class="muted">Các tài khoản dùng cùng bot có thể cùng thua. Giá thường áp cho mọi vé trong 972 cấu hình này. 0% hết vốn chỉ phản ánh mẫu mô phỏng đã chạy.</p>
+<details><summary>Cách tính và nguồn đối soát</summary><p id="coverage"></p><p>Với một vé, giảm phí mua đồng thời giảm tiền hoàn phí nếu được payout. Khoảng Black Friday đã tính cả hai tác động và sai số làm tròn của số gốc. Tỷ lệ hòa/lỗ sau giảm phí còn chưa tính chính xác theo từng đường, nên cột đó ghi chưa đo. Không suy ra lợi nhuận của đội quỹ bằng cách nhân kết quả một vé.</p><p><a href="https://ftmo.com/en/" target="_blank" rel="noreferrer">Ưu đãi trên trang FTMO</a> · <a href="https://ftmo.com/faq/how-many-accounts-can-i-have/" target="_blank" rel="noreferrer">Giới hạn tổng tài khoản</a></p><p id="hashes" class="foot"></p></details>
+</section>
+<p class="foot">Các con số mô phỏng giúp so sánh phương án. Đợt này chi 0 VND / 0,00 USD và chưa gửi lệnh giao dịch.</p>
+</div>
+<script id="ranking-data" type="application/json">__RANKING_DATA__</script>
+<script>
+"use strict";
+
+const data = JSON.parse(document.getElementById("ranking-data").textContent);
+const el = id => document.getElementById(id);
+const text = (id, s) => {
+  el(id).textContent = s;
+};
+const fmt = (v, d = 0) => Number(v).toLocaleString("vi-VN", {
+  minimumFractionDigits: d,
+  maximumFractionDigits: d
+});
+const money = (usd, vnd = usd * data.fx) => fmt(vnd) + " VND / " + fmt(usd, 2) + " USD";
+const pct = v => fmt(v, 2) + "%";
+const days = v => fmt(v, 1) + " ngày";
+const amountRange = (lo, hi) => fmt(lo * data.fx) + "–" + fmt(hi * data.fx) + " VND / " + fmt(lo, 2) + "–" + fmt(hi, 2) + " USD";
+const prices = data.packages;
+const cheapest = prices[0],
+  efficient = prices.find(r => r.capital_usd === 100000);
+text("cheap", money(cheapest.prices.sale.total_usd, cheapest.prices.sale.total_vnd) + " với giá sale đã lưu.");
+text("efficient", money(efficient.prices.sale.cost_per_100k_usd, efficient.prices.sale.cost_per_100k_vnd) + " phí sale cho mỗi 100K quy mô.");
+const balanced = data.singles.find(r => r.capital_usd === 100000 && r.cost_mult === 1 && r.schedule === "T3_BALANCED_EV");
+text("balance", pct(balanced.pass_pct) + " đậu hai vòng trong năm đầu; " + days(balanced.payout_all_days) + " đến lần rút đầu, tính mọi vé.");
+el("theme").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme === "light";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  el("theme").textContent = dark ? "Về chế độ sáng" : "Chế độ tối";
+  el("theme").setAttribute("aria-pressed", String(dark));
+});
+function cell(row, value) {
+  const c = row.insertCell();
+  c.textContent = value;
+  return c;
+}
+function titleCell(row, label, extra) {
+  const c = cell(row, "");
+  const strong = document.createElement("strong");
+  strong.textContent = label;
+  c.append(strong);
+  if (extra) {
+    const s = document.createElement("small");
+    s.textContent = extra;
+    c.append(s);
+  }
+  return c;
+}
+function flag(c, restricted) {
+  if (restricted) {
+    const s = document.createElement("span");
+    s.className = "research";
+    s.textContent = "Chỉ nghiên cứu";
+    c.append(s);
+  }
+}
+const sortedPackages = [...prices].sort((a, b) => a.prices.regular.cost_per_100k_usd - b.prices.regular.cost_per_100k_usd || a.capital_usd - b.capital_usd);
+sortedPackages.forEach((r, i) => {
+  const row = el("package-rows").insertRow();
+  const previous = sortedPackages.findIndex(p => p.prices.regular.cost_per_100k_usd === r.prices.regular.cost_per_100k_usd);
+  cell(row, previous + 1);
+  cell(row, r.capital_usd / 1000 + "K");
+  cell(row, money(r.prices.regular.total_usd, r.prices.regular.total_vnd));
+  cell(row, money(r.prices.sale.total_usd, r.prices.sale.total_vnd));
+  cell(row, money(r.prices.regular.cost_per_100k_usd, r.prices.regular.cost_per_100k_vnd));
+  cell(row, money(r.prices.sale.cost_per_100k_usd, r.prices.sale.cost_per_100k_vnd));
+});
+text("package-answer", "Theo phí trên quy mô, thứ tự là 100K = 200K → 50K → 10K → 25K. 10K có phí ban đầu thấp nhất. Chưa đủ kết quả lợi nhuận để chốt gói thắng tuyệt đối trong cả năm cỡ.");
+for (const id of ["basket-budget", "fleet-budget"]) {
+  for (const b of [...new Set(data.fleets.map(r => r.budget_m_vnd))]) {
+    const o = document.createElement("option");
+    o.value = b;
+    o.textContent = money(b * 1e6 / data.fx, b * 1e6);
+    el(id).append(o);
+  }
+  el(id).value = "100";
+}
+function renderBaskets() {
+  const budget = Number(el("basket-budget").value),
+    price = el("basket-price").value;
+  const group = data.baskets.find(r => r.budget_m_vnd === budget && r.price === price);
+  el("basket-rows").replaceChildren();
+  text("basket-count", "Có " + fmt(group.candidates) + " giỏ đủ tiền trong " + fmt(data.basket_count_per_price) + " giỏ đã duyệt theo giới hạn trên; hiện 10 giỏ đầu.");
+  group.top.forEach((r, i) => {
+    const row = el("basket-rows").insertRow();
+    cell(row, i + 1);
+    cell(row, r.label);
+    cell(row, money(r.fee_usd, r.fee_vnd));
+    cell(row, money(r.capital_usd));
+    cell(row, r.tickets);
+  });
+}
+["basket-budget", "basket-price"].forEach(id => el(id).addEventListener("change", renderBaskets));
+renderBaskets();
+for (const r of data.singles.filter(r => r.capital_usd === 100000 && r.cost_mult === 1)) {
+  const option = document.createElement("option");
+  option.value = r.schedule;
+  option.textContent = r.label;
+  el("single-schedule").append(option);
+}
+el("single-schedule").value = "T3_BALANCED_EV";
+function renderSingles() {
+  const capital = Number(el("single-capital").value),
+    cost = Number(el("cost").value),
+    sale = el("single-price").value === "sale",
+    sort = el("single-sort").value;
+  const rows = data.singles.filter(r => r.capital_usd === capital && r.cost_mult === cost);
+  const selected = rows.find(r => r.schedule === el("single-schedule").value);
+  text("compact-label", selected.label + (selected.research_only ? " · Chỉ nghiên cứu" : ""));
+  text("compact-pass", pct(selected.pass_pct));
+  text("compact-days", days(selected.payout_all_days));
+  text("compact-loss", sale ? "Chưa đo sau giảm phí" : pct(selected.loss_pct));
+  text("compact-funded", pct(selected.funded_loss_pct));
+  text("compact-ev", sale ? amountRange(selected.sale_ev_usd_low, selected.sale_ev_usd_high) + " · Khoảng tính từ phí" : money(selected.ev_usd, selected.ev_vnd));
+  const score = r => sale && sort === "ev_usd" ? r.sale_ev_usd_low : sale && sort === "ev_per_fee" ? r.sale_ev_per_fee_low : r[sort];
+  const direction = ["payout_all_days", "loss_pct"].includes(sort) ? 1 : -1;
+  rows.sort((a, b) => direction * (score(a) - score(b)) || a.schedule.localeCompare(b.schedule));
+  text("speed-answer", "Đứng đầu theo tiêu chí đang chọn: " + rows[0].label + ". " + (rows[0].research_only ? "Cấu hình này có cờ chỉ nghiên cứu." : "Đọc cùng nguy cơ hòa/lỗ và mất quỹ ở các cột bên cạnh."));
+  el("speed-rows").replaceChildren();
+  rows.forEach((r, i) => {
+    const row = el("speed-rows").insertRow();
+    cell(row, i + 1);
+    flag(titleCell(row, r.label), r.research_only);
+    cell(row, sale ? amountRange(r.sale_ev_usd_low, r.sale_ev_usd_high) : money(r.ev_usd, r.ev_vnd));
+    cell(row, sale ? fmt(r.sale_ev_per_fee_low, 3) + "–" + fmt(r.sale_ev_per_fee_high, 3) + " lần" : fmt(r.ev_per_fee, 3) + " lần");
+    cell(row, pct(r.pass_pct));
+    cell(row, days(r.payout_all_days));
+    cell(row, sale ? "Chưa đo sau giảm phí" : pct(r.loss_pct));
+    cell(row, pct(r.funded_loss_pct));
+  });
+  text("sale-note", sale ? "Khoảng Black Friday là tính lại tác động phí cho cùng đường giao dịch, có tính phần hoàn phí giảm đi. Xếp theo cận dưới khi chọn lợi nhuận. Giá sale không tự tăng tỷ lệ đậu. Thời gian mua vé thi lại và lợi nhuận đội quỹ sau sale chưa được mô phỏng lại." : "Giá thường: tiền lãi và các tỷ lệ lấy từ mô phỏng một vé đã lưu. Tên “cân bằng” và “v1.03 Sprint” đã được gộp vì dùng cùng cấu hình.");
+}
+["single-capital", "cost", "single-price", "single-sort", "single-schedule"].forEach(id => el(id).addEventListener("change", renderSingles));
+renderSingles();
+let page = 0;
+const perPage = 12;
+function renderFleet() {
+  const budget = Number(el("fleet-budget").value),
+    cost = Number(el("fleet-cost").value),
+    metric = el("fleet-sort").value;
+  const rows = data.fleets.filter(r => r.budget_m_vnd === budget && r.cost_mult === cost && (el("fleet-filter").value === "all" || !r.research_only));
+  rows.sort((a, b) => (metric === "ruin_pct" ? a[metric] - b[metric] : b[metric] - a[metric]) || a.ruin_pct - b.ruin_pct || b.median_usd - a.median_usd);
+  const max = Math.max(0, Math.ceil(rows.length / perPage) - 1);
+  page = Math.min(page, max);
+  text("fleet-answer", rows.length + " cấu hình cùng mức vốn và chi phí. Đứng đầu theo tiêu chí đang chọn: " + rows[0].label + " · " + rows[0].mode_label + " · " + rows[0].allocation_label + ".");
+  el("fleet-rows").replaceChildren();
+  rows.slice(page * perPage, (page + 1) * perPage).forEach((r, i) => {
+    const row = el("fleet-rows").insertRow();
+    cell(row, page * perPage + i + 1);
+    flag(titleCell(row, r.label, r.mode_label + " · " + r.allocation_label), r.research_only);
+    cell(row, money(r.median_usd, r.median_vnd));
+    cell(row, money(r.mean_usd, r.mean_vnd));
+    cell(row, pct(r.loss_pct));
+    cell(row, pct(r.ruin_pct));
+    cell(row, days(r.payout_all_days));
+  });
+  text("pagination", "Trang " + (page + 1) + "/" + (max + 1) + " · " + rows.length + " cấu hình");
+  el("prev").disabled = page === 0;
+  el("next").disabled = page === max;
+}
+["fleet-budget", "fleet-cost", "fleet-sort", "fleet-filter"].forEach(id => el(id).addEventListener("change", () => {
+  page = 0;
+  renderFleet();
+}));
+el("prev").addEventListener("click", () => {
+  page--;
+  renderFleet();
+});
+el("next").addEventListener("click", () => {
+  page++;
+  renderFleet();
+});
+renderFleet();
+text("coverage", "48 cấu hình một vé riêng biệt, 48 khoảng tính phí sale tương ứng, 972 cấu hình đội quỹ giá thường, " + fmt(data.basket_count_per_price) + " giỏ vé cho mỗi bảng giá. Hệ số chi phí 1,5 lần tăng chi phí thực thi ước lượng 50%, gồm phần ma sát tính trong mô hình.");
+text("hashes", "Dữ liệu giá kiểm " + data.pricing_checked_utc + ". SHA-256 sổ tổng " + data.sources.master_sha256 + "; mô phỏng " + data.sources.simulations_sha256 + "; bảng giá " + data.sources.catalog_sha256 + ".");
+</script>
+</body>
+</html>

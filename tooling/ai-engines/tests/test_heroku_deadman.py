@@ -352,3 +352,215 @@ def test_deadman_opsec_rdp_hint_env_and_secret_error_scrubbing(monkeypatch):
     assert "SuperSecretWebhookToken" not in joined
     assert "<REDACTED" in joined
 
+
+def test_deadman_red_news_reminders_and_scheduled_digests(tmp_path):
+    # Monday 2026-12-28 00:05 UTC = 07:05 VN
+    monday_ts = 1_798_416_300.0
+    cal = tmp_path / "cal.json"
+    cal.write_text(
+        json.dumps(
+            {
+                "events": [
+                    {
+                        "utc_ts": int(monday_ts + 1800),
+                        "utc_iso": "2026-12-28T00:35:00Z",
+                        "ccy": "USD",
+                        "event": "TEST_CPI_A",
+                        "confidence": "OFFICIAL",
+                    },
+                    {
+                        "utc_ts": int(monday_ts + 1800),
+                        "utc_iso": "2026-12-28T00:35:00Z",
+                        "ccy": "USD",
+                        "event": "TEST_PPI_B",
+                        "confidence": "OFFICIAL",
+                    },
+                    {
+                        "utc_ts": int(monday_ts + 2 * 86_400 + 3600),
+                        "utc_iso": "2026-12-30T01:05:00Z",
+                        "ccy": "GBP",
+                        "event": "TEST_BOE_NOTE",
+                        "confidence": "OFFICIAL",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    now_box = [monday_ts]
+    sent: list[str] = []
+
+    def fake_send(msg: str) -> dict:
+        sent.append(msg)
+        return {"sent": ["telegram"], "errors": [], "configured": True}
+
+    mon = deadman_app.DeadmanMonitor(
+        ingest_token="tok",
+        view_token="vtok",
+        alert_sender=fake_send,
+        clock_fn=lambda: now_box[0],
+        calendar_path=cal,
+        enable_red_news_alerts=True,
+        enable_scheduled_digests=True,
+        red_news_lead_min=60,
+    )
+    # 1. Grouped red-news reminder fires once and deduplicates on rerun.
+    keys1 = mon.check_red_news_reminders()
+    assert keys1 == [f"news:{int(monday_ts + 1800)}"]
+    assert len(sent) == 1
+    assert "TEST_CPI_A" in sent[0] and "TEST_PPI_B" in sent[0]
+    assert mon.check_red_news_reminders() == []
+
+    # 2. Monday 07:05 VN fires WEEKLY digest only, deduplicated on rerun.
+    w_keys = mon.check_scheduled_digests()
+    assert len(w_keys) == 1 and w_keys[0].startswith("weekly:")
+    assert "BÁO CÁO TUẦN" in sent[-1]
+    assert "TEST_BOE_NOTE" in sent[-1]
+    assert mon.check_scheduled_digests() == []
+
+    # 3. Tuesday 07:05 VN fires DAILY digest once.
+    now_box[0] = monday_ts + 86_400
+    d_keys = mon.check_scheduled_digests()
+    assert d_keys == ["daily:2026-12-29"]
+    assert "BÁO CÁO NGÀY" in sent[-1]
+    assert "nhịp tim" not in sent[-1]
+    assert mon.check_scheduled_digests() == []
+
+
+def test_deadman_rollover_debounce_inplace_edit_and_daily_auto_delete(monkeypatch):
+    """Test transient rollover disconnect debounce, STALE editMessageText in-place, and Daily digest auto-delete."""
+    # Tuesday 2026-12-29 22:01 UTC (rollover)
+    t0 = 1_798_581_660.0
+    now_box = [t0]
+    calls: list[tuple[str, dict]] = []
+    next_mid = [100]
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self.status = 200
+            self._raw = json.dumps(payload).encode("utf-8")
+        def read(self) -> bytes:
+            return self._raw
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=10.0):
+        body = json.loads(req.data.decode("utf-8"))
+        calls.append((req.full_url, body))
+        if req.full_url.endswith("/sendMessage"):
+            next_mid[0] += 1
+            return _FakeResp({"ok": True, "result": {"message_id": next_mid[0]}})
+        if req.full_url.endswith("/editMessageText"):
+            return _FakeResp({"ok": True, "result": {"message_id": body["message_id"]}})
+        if req.full_url.endswith("/deleteMessage"):
+            return _FakeResp({"ok": True, "result": True})
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456789:AAFakeTestTokenForUnitTests")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.delenv("ALERT_WEBHOOK_URL", raising=False)
+    monkeypatch.setattr(deadman_app.urllib.request, "urlopen", fake_urlopen)
+
+    mon = deadman_app.DeadmanMonitor(
+        ingest_token="tok",
+        view_token="vtok",
+        stale_after_sec=180,
+        alert_cooldown_sec=900,
+        stale_remind_cooldown_sec=3600,
+        broker_disconnect_grace_sec=180,
+        clock_fn=lambda: now_box[0],
+        enable_scheduled_digests=True,
+    )
+    # Seed a healthy node (and pretend a prior RECOVERED alert exists to catch stale last_alert_key bug!)
+    mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": t0, "terminal_connected": True, "balance": 10021.26, "equity": 10014.45, "open_positions": 2, "orphan_no_sl": 0, "daily_dd_pct": 0.0, "regime": "NORMAL"},
+    })
+    mon._nodes["NAQEX_NODE2"].last_alert_key = "RECOVERED"
+    assert len(calls) == 0
+
+    # 1. Transient 62s rollover disconnect -> status=CRITICAL, ZERO Telegram alerts on blip OR recovery!
+    now_box[0] += 60.0
+    r_blip = mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": now_box[0], "terminal_connected": False, "positions_state": "UNKNOWN", "kill_switch": True, "balance": 10021.26, "equity": 10014.45},
+    })
+    assert r_blip["status"] == "CRITICAL" and r_blip.get("alert_debounced") is True
+    assert len(calls) == 0
+
+    now_box[0] += 62.0
+    r_ok = mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": now_box[0], "terminal_connected": True, "positions_state": "CONFIRMED", "kill_switch": False, "balance": 10021.26, "equity": 10014.45},
+    })
+    assert r_ok["status"] == "OK"
+    assert len(calls) == 0, f"Expected 0 alerts on 62s rollover blip, got: {calls}"
+
+    # 2. Persistent disconnect (>= 180s) -> fires CRITICAL then RECOVERED!
+    now_box[0] += 60.0
+    mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": now_box[0], "terminal_connected": False, "balance": 10021.26, "equity": 10014.45},
+    })
+    assert len(calls) == 0
+    now_box[0] += 185.0
+    mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": now_box[0], "terminal_connected": False, "balance": 10021.26, "equity": 10014.45},
+    })
+    assert len(calls) == 1 and calls[0][0].endswith("/sendMessage")
+    assert "Mất kết nối" in calls[0][1]["text"] or "CẢNH BÁO KHẨN" in calls[0][1]["text"]
+    now_box[0] += 60.0
+    mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": now_box[0], "terminal_connected": True, "balance": 10021.26, "equity": 10014.45},
+    })
+    assert len(calls) == 2 and "ĐÃ PHỤC HỒI" in calls[1][1]["text"]
+
+    # 3. STALE_OFFLINE sends 1 bubble, then edits IN-PLACE every 15m (ZERO extra bubbles!)
+    now_box[0] += 210.0
+    mon.check_stale_nodes()
+    assert len(calls) == 3 and calls[2][0].endswith("/sendMessage")
+    stale_mid = next_mid[0]
+    now_box[0] += 905.0
+    mon.check_stale_nodes()
+    assert len(calls) == 4 and calls[3][0].endswith("/editMessageText")
+    assert calls[3][1]["message_id"] == stale_mid
+    # Recover clears stale bubble pointer
+    mon.ingest_heartbeat({
+        "account_label": "NAQEX_NODE2",
+        "mt5_running": True,
+        "heartbeat": {"utc_ts": now_box[0], "terminal_connected": True, "balance": 10021.26, "equity": 10014.45},
+    })
+    assert calls[-1][0].endswith("/sendMessage") and "ĐÃ PHỤC HỒI" in calls[-1][1]["text"]
+    assert mon._get_int_kv("stale_msg:NAQEX_NODE2") is None
+
+    # 4. Daily digest auto-deletes previous morning's Daily digest & sends silently with real equity/pos
+    # Wednesday 2026-12-30 00:05 UTC = 07:05 VN
+    wed_ts = 1_798_589_100.0
+    now_box[0] = wed_ts
+    mon._nodes["NAQEX_NODE2"].last_seen_ts = wed_ts
+    calls.clear()
+    assert mon.check_scheduled_digests() == ["daily:2026-12-30"]
+    assert len(calls) == 1 and calls[0][0].endswith("/sendMessage")
+    assert calls[0][1].get("disable_notification") is True
+    assert "$10,014.45" in calls[0][1]["text"] and "Lệnh mở:" in calls[0][1]["text"] and "nhịp tim" not in calls[0][1]["text"]
+    d1_mid = next_mid[0]
+
+    # Thursday 2026-12-31 00:05 UTC = 07:05 VN -> sends new Daily digest AND deletes d1_mid!
+    now_box[0] = wed_ts + 86_400
+    mon._nodes["NAQEX_NODE2"].last_seen_ts = now_box[0]
+    assert mon.check_scheduled_digests() == ["daily:2026-12-31"]
+    assert calls[-2][0].endswith("/sendMessage")
+    assert calls[-1][0].endswith("/deleteMessage") and calls[-1][1]["message_id"] == d1_mid
+    assert mon._get_int_kv("daily_digest_msg_id") == next_mid[0]
+
+

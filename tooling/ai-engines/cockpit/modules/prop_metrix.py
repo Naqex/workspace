@@ -162,7 +162,11 @@ def build_prop_metrix_payload(
         prev_day_end_eq = eq_f
 
     today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
-    if source_status != "PENDING":
+    latest_capture_day = str(latest_snap.get("captured_utc") or "")[:10]
+    current_observation = source_status != "PENDING" and (
+        cloud_node is not None or latest_capture_day == today_utc
+    )
+    if current_observation:
         cur_today = daily_map.get(today_utc)
         if cur_today is None:
             daily_map[today_utc] = {
