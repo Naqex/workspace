@@ -10,13 +10,13 @@
 
 ## 2. Phân loại `31` file
 
-| Nhóm | File chính | Bản chất / Rủi ro |
-|---|---|---|
-| **Hữu ích (tiện ích)** | `Position Sizer_MT5.zip`, `Position Sizer_MT4.zip` | Công cụ tính khối lượng tay (EarnForex open-source). Không `DLL`/`WebRequest`. |
-| **Lưới / Gồng lỗ / Hedge (cấm quỹ)** | `BlackWolf_decompiled.mq5`, `BlackWolf_complete_full_bundle.zip`, `GoldKylin_Modified_EN_recovered.mq5`, `LuciferTopHedging_Rebuild.mq5` + `2` `.set` | Không `SL` thực tế, nhồi lệnh/nhân lot (`1.3^n`, `1.2^n`), đánh 2 chiều hedging. |
-| **Viết lại hành vi (có SL, 1 lệnh)** | `TheAnomaly_Rebuild.mq5` (`v1.70`), `TheAnomaly_Rebuild (2).mq5` (`v1.71`) | Không `DLL`/`WebRequest`, tự khai không phải dịch ngược 1:1. Nhiều bug code (`v1.70`: `InpManLot` bỏ không, `g_collapsed` chết, tràn box, `RefreshStats` mỗi tick). |
-| **Rỗng / Phụ thuộc ngoài** | `3XComboAI_v99.10_mq5_v0.1.zip`, `EA made by Phu ver comment test 2.mq4` | `3XComboAI`: khung `// TODO` rỗng + URL license (`license.comboai.net/api/v1/check`). `Phu.mq4`: đọc nhãn chart `SIPro_info_41/43/49` của chỉ báo ngoài. |
-| **Cách ly nhị phân (không chạy/mổ)** | `17` file `.ex5` + `TurtleSoupEA.ex5.zip` + `AI Nox EA V1.1 MT4 (1421).zip` | Hộp đen. Trùng hệt: `LuxAlgo - Smart Money Concepts.ex5` == `LuxAlgo - ULTIMATE Smart Money Concepts.ex5` (`SHA-256 471C6ADC767E`). |
+| Nhóm | Số lượng | File chính | Bản chất / Rủi ro |
+|---|---:|---|---|
+| **Hữu ích (tiện ích)** | `2` | `Position Sizer_MT5.zip`, `Position Sizer_MT4.zip` | Công cụ tính khối lượng tay (EarnForex open-source). Không `DLL`/`WebRequest`. |
+| **Lưới / Gồng lỗ / Hedge (cấm quỹ)** | `6` | `BlackWolf_decompiled.mq5`, `BlackWolf_complete_full_bundle.zip`, `GoldKylin_Modified_EN_recovered.mq5`, `LuciferTopHedging_Rebuild.mq5`, `Lucifer_v110_Lot_0.01.set`, `Lucifer_v115_Stop_Lot_0.01.set` | Không `SL` thực tế, nhồi lệnh/nhân lot (`1.3^n`, `1.2^n`), đánh 2 chiều hedging. Tín hiệu vào lệnh đơn **`Lucifer HA M15`** ở mục 3A tách riêng từ logic Heikin-Ashi `M15` trong `LuciferTopHedging_Rebuild.mq5` (`SL = 1.5 × ATR`, bỏ lưới/hedge). |
+| **Viết lại hành vi (có SL, 1 lệnh)** | `2` | `TheAnomaly_Rebuild.mq5` (`v1.70`), `TheAnomaly_Rebuild (2).mq5` (`v1.71`) | Không `DLL`/`WebRequest`, tự khai không phải dịch ngược 1:1. Nhiều bug code (`v1.70`: `InpManLot` bỏ không, `g_collapsed` chết, tràn box, `RefreshStats` mỗi tick). |
+| **Rỗng / Phụ thuộc ngoài** | `2` | `3XComboAI_v99.10_mq5_v0.1.zip`, `EA made by Phu ver comment test 2.mq4` | `3XComboAI`: khung `// TODO` rỗng + URL license (`license.comboai.net/api/v1/check`). `Phu.mq4`: đọc nhãn chart `SIPro_info_41/43/49` của chỉ báo ngoài. |
+| **Cách ly nhị phân (không chạy/mổ)** | `19` | `17` file `.ex5` + `TurtleSoupEA.ex5.zip` + `AI Nox EA V1.1 MT4 (1421).zip` | Hộp đen. Trùng hệt: `LuxAlgo - Smart Money Concepts.ex5` == `LuxAlgo - ULTIMATE Smart Money Concepts.ex5` (`SHA-256 471C6ADC767E`). Tổng cộng: `2 + 6 + 2 + 2 + 19 = 31` file. |
 
 ## 3. Kết quả kiểm nghiệm M1 nhân quả (`Dev 2018–2024`, `holdout_rows = 0`)
 
@@ -55,4 +55,4 @@
 
 - Giữ `Position Sizer_MT5.zip` (hoặc MT4) nếu cần công cụ đi lot tay.
 - Không đưa bất kỳ EA nào trong lô này vào Demo/FTMO. Nếu muốn dọn ổ, cân nhắc xóa `UNEX45*.zip`, `GoldKylin*`, `Lucifer*`, `BlackWolf*`, `3XComboAI*` và bản trùng `LuxAlgo - ULTIMATE`.
-- Script kiểm nghiệm: `backtest_telegram_eas.py` (`49,8s`), dữ liệu output: `telegram_eas_backtest.json` (thư mục scratch của phiên `711f5581-a278-4d4d-82fe-bb47bf0930c2`).
+- Script/output kiểm nghiệm *(owner-local, ngoài Git — số liệu chi tiết `40/40` biến thể chưa thể kiểm tra độc lập trực tiếp từ repo checkout)*: `backtest_telegram_eas.py` (`29.575 B`, `SHA-256: 40065BFA622DD3E3814955990B0DAA3D49E30A596800B74FA3BE5674E8DC816C`) · `telegram_eas_backtest.json` (`24.478 B`, `SHA-256: 67DD9CAAF41E139E1EAA9FF7AFEC186417519688F241306653816326DFAF88CD`).
