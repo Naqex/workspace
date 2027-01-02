@@ -9,7 +9,7 @@
 
 **Cập nhật kiểm chứng T3/C10 03/12/2026:** [hồ sơ local mới](../../.runtime/offensive5/owner-event-repair/qualification/EXECUTION-FOLLOWUP.md) đối soát vòng đời native một vé 2024, mười case trễ Tester, deal Demo cũ và điểm đo Trader. Chưa chứng nhận ví hai vé/tái đầu tư, payout thật hoặc so khớp EA–Trader trên runtime thật; chưa cho phép mua vé/triển khai. [Bảng độ nhạy chi phí](../../.runtime/offensive5/owner-event-repair/qualification/REPORT.md) và kết quả Wave 5 bên dưới giữ phạm vi lịch sử của từng mô hình.
 
-**Điều khoản FTMO (`21/12/2026`):** [contract-fit](FTMO-CHALLENGE-TERMS-FIT-20261221.md) chốt `PARTIAL / BLOCKED` (`2-Step 10K`): mục `7.2` EA/VPS chưa có xác nhận văn bản (`>2.000 req/ngày` cấm, tránh US), cần cổng risk trả phí riêng (`Demo 2,25–3%`).
+**Điều khoản FTMO (`21/12/2026`):** [contract-fit](FTMO-CHALLENGE-TERMS-FIT-20261221.md) chốt `PARTIAL / BLOCKED` (`2-Step 10K`): mục `7.2` chưa xác nhận EA/VPS; Forbidden Practices cấm `>2.000 req/ngày`; VPN/VPS FAQ tránh US; cần cổng risk riêng (`Demo 2,25–3%`).
 
 ## 0A. Chiến Dịch Total Offensive #5 v5.3 FINAL (`28/11/2026` — Deep Alpha Factory & Quang Phổ `5` Bậc × `4` Pha)
 

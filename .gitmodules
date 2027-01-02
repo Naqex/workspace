@@ -2,10 +2,6 @@
 	path = projects/trader
 	url = https://github.com/Naqex/trader.git
 	branch = main
-[submodule "projects/vi-dubber"]
-	path = projects/vi-dubber
-	url = https://github.com/Naqex/vi-dubber.git
-	branch = main
 [submodule "projects/quant-trading"]
 	path = projects/quant-trading
 	url = https://github.com/Naqex/quant-trading.git

@@ -30,7 +30,6 @@ TradingWorkspace/
 ├── projects/                         # Independent Git submodules (own venvs, tests, CI)
 │   ├── trader/                       # Naqex Trader (foundation_v2 Rust + React + Python)
 │   ├── quant-trading/                # Crypto Spot daily/4H quant research lab (uv, numpy+pandas)
-│   ├── vi-dubber/                    # AI video translation/dubbing tool (uv)
 │   └── integrations/                 # Upstream forks: paperclip, rd-agent, TradingAgents, hermes-agent
 ├── tooling/                          # Shared governance, automation, workflows, quant factory & CLIs
 │   ├── check_workspace.py            # Guide links & submodule pin verifier
