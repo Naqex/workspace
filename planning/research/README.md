@@ -1,9 +1,15 @@
 # Tra Cứu Research Đã Có (Active Index)
 
+> **Kiểm toán lô EA Telegram (`31/12/2026`):** [TELEGRAM-EA-BATCH-AUDIT-20261231.md](TELEGRAM-EA-BATCH-AUDIT-20261231.md) — `40/40` biến thể lệnh đơn (`TheAnomaly v1.70/v1.71`, `Lucifer HA M15`) âm cả A (`18–20`) và B (`21–24`) trên `EURUSD`/`GBPUSD`/`USDJPY`/`XAUUSD`; `3/3` bot lưới/nhồi (`GoldKylin`, `Lucifer v1.15`, `BlackWolf`) phá FTMO `-5%/-10%` (cháy `$0` lần lượt `08/2018` và `01/2020`). Chỉ `Position Sizer_MT5/MT4.zip` sạch và hữu ích.
+
+> **Kiểm chứng chiến lược hộp H1 (`h1CoachZones.js`, 31/12/2026):** [H1-COACH-ZONE-BACKTEST-20261231.md](H1-COACH-ZONE-BACKTEST-20261231.md) — `TIER_3_DEAD_NO_EDGE` (`23/24` biến thể âm trên `EURUSD`/`GBPUSD`/`USDJPY` Dev `2016–2024`, `holdout=0`; `EURUSD V4` đạt `-0.086R` vs random null `-0.0871R`, `p = 0.50`). Giữ chỉ làm công cụ tập đọc chart.
+
 > **Quy tắc tra cứu:** Xem SSOT tổng thể tại [TOP1-SOLO-QUANT-MASTER-PLAN.md](../TOP1-SOLO-QUANT-MASTER-PLAN.md), trạng thái phiên tại [CURRENT-CONTEXT.md](../CURRENT-CONTEXT.md), và sổ đăng ký máy đọc tại [PORTFOLIO-REGISTRY.json](PORTFOLIO-REGISTRY.json).
 > Kiểm tra metadata bằng `python -X utf8 tooling/ai-engines/research_inventory.py` ([catalogue JSON](STRATEGY-CATALOGUE-20261107.json) · [hướng dẫn](STRATEGY-CATALOGUE-20261107.md#tra-bằng-chứng-đã-gắn-nhãn)).
 
 **Cập nhật kiểm chứng T3/C10 03/12/2026:** [hồ sơ local mới](../../.runtime/offensive5/owner-event-repair/qualification/EXECUTION-FOLLOWUP.md) đối soát vòng đời native một vé 2024, mười case trễ Tester, deal Demo cũ và điểm đo Trader. Chưa chứng nhận ví hai vé/tái đầu tư, payout thật hoặc so khớp EA–Trader trên runtime thật; chưa cho phép mua vé/triển khai. [Bảng độ nhạy chi phí](../../.runtime/offensive5/owner-event-repair/qualification/REPORT.md) và kết quả Wave 5 bên dưới giữ phạm vi lịch sử của từng mô hình.
+
+**Đối chiếu điều khoản FTMO 21/12/2026:** [báo cáo contract-fit](FTMO-CHALLENGE-TERMS-FIT-20261221.md) chốt `PARTIAL / BLOCKED` cho target `2-Step Standard 10K MT5 1:100`. External T1 đã xác minh EA algorithmic legitimate, VPS/VPN generally allowed nhưng tránh US geolocation, `>2.000 server requests/day` là Forbidden Practice, còn `1% Risk per Trade Idea` là guidance/conservative enforcement ceiling chứ không phải fixed universal limit. Current Demo caps `2,25%` symbol / `2,25–2,75%` cluster / `3%` total nên cần paid risk gate riêng; cooldown `60 phút` chưa có official corroboration. Báo cáo không cấp quyền mua/chạy tài khoản trả phí.
 
 ## 0A. Chiến Dịch Total Offensive #5 v5.3 FINAL (`28/11/2026` — Deep Alpha Factory & Quang Phổ `5` Bậc × `4` Pha)
 
